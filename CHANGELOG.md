@@ -7,6 +7,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Notices
 
+- **AWS ElastiCache purchases now check the approved upfront.** When
+  `Recommendation.CommitmentCost` is positive, `PurchaseCommitment` reads the
+  offering back by ID and refuses (`ErrRefusedBeforePurchase`) if its total
+  upfront (`FixedPrice` x count) exceeds the approved figure by more than 5%,
+  if the price or currency cannot be compared, or in a China region. This is the
+  same check EC2, RDS, MemoryDB, OpenSearch and Redshift already had. A zero
+  `CommitmentCost` is not checked, so a caller that sends no figure is
+  unchanged; a caller that sends a stale or scaled-down figure now has the
+  purchase refused when the live price is more than 5% above it. Known callers:
+  the platform sends the stored recommendation upfront and the CLI sends the
+  Cost Explorer upfront (scaled by `--override-count`/`--max-instances`), so
+  both are checked once they bump to a version with this change; the MCP
+  ElastiCache tool sends no figure and stays unchecked until it gains an
+  `approved_upfront` argument.
+
 - **AWS Savings Plans recommendations and held plans now share a dedupe identity.**
   `recfilter.DuplicateChecker` now filters a Savings Plan bought within the
   lookback window instead of passing it. To make that match, these identity

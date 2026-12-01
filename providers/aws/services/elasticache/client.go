@@ -158,18 +158,7 @@ func (c *Client) purchase(ctx context.Context, rec common.Recommendation, count 
 	// (issue #687) compose a rich, self-describing identifier matching the
 	// Azure DisplayName format so operators can identify the reservation in
 	// the AWS console without cross-referencing CUDly's purchase audit log.
-	reservationID := common.IdempotentReservationID("elasticache-id-", opts.IdempotencyToken)
-	if reservationID == "" {
-		reservationID = common.BuildReservationName(common.ReservationNameFields{
-			Service:      "cache",
-			Region:       rec.Region,
-			ResourceType: rec.ResourceType,
-			Count:        rec.Count,
-			Term:         string(rec.Term),
-			Payment:      string(rec.PaymentOption),
-			Now:          time.Now(),
-		}, "elasticache-reserved-")
-	}
+	reservationID := deriveReservationID(rec, opts.IdempotencyToken)
 
 	// Idempotency dedupe guard (issue #641): short-circuit if a reservation
 	// already exists under the derived ID; fail loud on lookup error.
@@ -181,6 +170,13 @@ func (c *Client) purchase(ctx context.Context, rec common.Recommendation, count 
 		result.ExistingCommitment = true
 		result.CommitmentID = existingID
 		return result, nil
+	}
+
+	// After the dedupe: a re-drive that already bought must not be refused for a
+	// later price rise (memorydb/client.go does the same).
+	if err = c.checkApprovedUpfront(ctx, rec, count, offeringID); err != nil {
+		result.Error = fmt.Errorf("%w: %w", common.ErrRefusedBeforePurchase, err)
+		return result, result.Error
 	}
 
 	input := &elasticache.PurchaseReservedCacheNodesOfferingInput{
@@ -220,6 +216,66 @@ func (c *Client) purchase(ctx context.Context, rec common.Recommendation, count 
 	}
 
 	return result, nil
+}
+
+// deriveReservationID returns the token-derived ID, or on the no-token CLI path
+// a self-describing one (see the comment at the call site).
+func deriveReservationID(rec common.Recommendation, token string) string {
+	if id := common.IdempotentReservationID("elasticache-id-", token); id != "" {
+		return id
+	}
+	return common.BuildReservationName(common.ReservationNameFields{
+		Service:      "cache",
+		Region:       rec.Region,
+		ResourceType: rec.ResourceType,
+		Count:        rec.Count,
+		Term:         string(rec.Term),
+		Payment:      string(rec.PaymentOption),
+		Now:          time.Now(),
+	}, "elasticache-reserved-")
+}
+
+// checkApprovedUpfront refuses an offering whose total upfront (FixedPrice, per
+// node, x count) exceeds the approved recommendation's upfront by more than
+// offeringprice.UpfrontTolerance, or whose price cannot be compared with it.
+// Mirrors memorydb.checkApprovedUpfront (same semantics; keep them in step).
+// The shared comparison is offeringprice.CheckUpfront. ElastiCache has no
+// server-side price cap, so this is the only guard. The offering is read back
+// by ID, and only when an upfront was approved: CommitmentCost 0 means no
+// upfront or no figure, so there is nothing to compare. The offering carries no
+// currency field, so only the recommendation's currency can be checked.
+func (c *Client) checkApprovedUpfront(ctx context.Context, rec common.Recommendation, count int32, offeringID string) error {
+	approved := rec.CommitmentCost
+	if offeringprice.NoUpfrontApproved(approved) {
+		return nil
+	}
+	if cur := rec.CommitmentCurrency; cur != "" && !strings.EqualFold(cur, "USD") {
+		return fmt.Errorf("ElastiCache recommendation upfront is in %s; the approved upfront check supports USD only", cur)
+	}
+	out, err := c.client.DescribeReservedCacheNodesOfferings(ctx, &elasticache.DescribeReservedCacheNodesOfferingsInput{
+		ReservedCacheNodesOfferingId: aws.String(offeringID),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to read ElastiCache offering %s for the approved upfront check: %w", offeringID, err)
+	}
+	if len(out.ReservedCacheNodesOfferings) != 1 {
+		return fmt.Errorf("ElastiCache offering %s: expected 1 offering for the approved upfront check, got %d", offeringID, len(out.ReservedCacheNodesOfferings))
+	}
+	off := out.ReservedCacheNodesOfferings[0]
+	// A No Upfront offering has no price (or currency) to check; the total still
+	// goes through CheckUpfront so a corrupt approved figure is refused.
+	if aws.ToString(off.OfferingType) != "No Upfront" {
+		if off.FixedPrice == nil {
+			return fmt.Errorf("ElastiCache offering %s has no FixedPrice; cannot compare it with the approved upfront %.2f", offeringID, approved)
+		}
+		if _, err := offeringprice.AssumedUSD("ElastiCache", c.region); err != nil {
+			return fmt.Errorf("ElastiCache offering %s: %w", offeringID, err)
+		}
+	}
+	if err := offeringprice.CheckUpfront("ElastiCache", aws.ToFloat64(off.FixedPrice)*float64(count), approved); err != nil {
+		return fmt.Errorf("ElastiCache offering %s: %w", offeringID, err)
+	}
+	return nil
 }
 
 // findReservationByID looks for a nonterminal reserved cache node
