@@ -26,6 +26,7 @@ import (
 
 	"github.com/LeanerCloud/cloud-commitments-go/pkg/common"
 	"github.com/LeanerCloud/cloud-commitments-go/pkg/concurrency"
+	"github.com/LeanerCloud/cloud-commitments-go/pkg/retry"
 	"github.com/LeanerCloud/cloud-commitments-go/providers/gcp/internal/recskip"
 )
 
@@ -500,6 +501,7 @@ func TestGetRecommendations_RegionLookupErrorClassification(t *testing.T) {
 			t.Parallel()
 			adapter := &RecommendationsClientAdapter{
 				projectID: "p",
+				backoff:   &retry.Config{MaxAttempts: 2, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond},
 				regionsFn: func(context.Context) ([]string, error) { return nil, tt.err },
 			}
 			recs, err := adapter.GetAllRecommendations(context.Background())
