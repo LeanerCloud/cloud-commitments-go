@@ -7,6 +7,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Notices
 
+- **AWS Savings Plan recommendations no longer trigger Cost Explorer coverage calls.**
+  Since the Savings Plan identity change (`ResourceType` such as `Compute` or
+  `EC2Instance:<family>` and `Region` now filled in), `AttachDailyUsageHistory`
+  (run inside `GetAllRecommendations`) treated Savings Plan recommendations like
+  reserved instances and sent extra, billed, rate-limited `GetReservationCoverage`
+  calls with Savings Plan service filters, one per region and family per
+  account per sweep (at most 7 per region; only EC2 Instance plans carried a
+  region, so only they sent calls). Those calls were meaningless (that API
+  covers reserved instances only). Savings Plan recommendations are now skipped explicitly and
+  keep an empty `UsageHistory`. Consumers that call `GetAllRecommendations`
+  or `GetRecommendationsForService` on the identity-change commit should
+  upgrade to stop the extra Cost Explorer spend.
+
 - **AWS ElastiCache purchases now check the approved upfront.** When
   `Recommendation.CommitmentCost` is positive, `PurchaseCommitment` reads the
   offering back by ID and refuses (`ErrRefusedBeforePurchase`) if its total

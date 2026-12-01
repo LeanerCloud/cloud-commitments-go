@@ -156,6 +156,10 @@ func groupRecsByRegion(recs []common.Recommendation) []*regionBucket {
 	byKey := make(map[regionKey]*regionBucket)
 	for i := range recs {
 		r := &recs[i]
+		// GetReservationCoverage describes RIs only; Savings Plans have no series here.
+		if r.CommitmentType == common.CommitmentSavingsPlan || common.IsSavingsPlan(r.Service) {
+			continue
+		}
 		sf := getServiceStringForCostExplorer(r.Service)
 		if sf == "" || r.Region == "" || r.ResourceType == "" {
 			continue
@@ -193,9 +197,9 @@ func groupRecsByRegion(recs []common.Recommendation) []*regionBucket {
 // failure doesn't drop the whole collection; a failed fetch leaves
 // UsageHistory nil rather than reporting zero coverage.
 //
-// SavingsPlans have no per-instance-type coverage breakdown in CE, so recs
-// whose Service resolves to the empty coverage-filter string are silently
-// skipped.
+// SavingsPlans have no per-instance-type coverage breakdown in CE, so
+// Savings Plan recs (by CommitmentType or Service) are skipped explicitly,
+// as are recs whose Service resolves to the empty coverage-filter string.
 func (c *Client) AttachDailyUsageHistory(ctx context.Context, recs []common.Recommendation) {
 	for _, b := range groupRecsByRegion(recs) {
 		if ctx.Err() != nil {
