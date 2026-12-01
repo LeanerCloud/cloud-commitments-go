@@ -15,6 +15,7 @@ import (
 	"github.com/LeanerCloud/cloud-commitments-go/pkg/concurrency"
 	"github.com/LeanerCloud/cloud-commitments-go/pkg/logging"
 	"github.com/LeanerCloud/cloud-commitments-go/pkg/provider"
+	"github.com/LeanerCloud/cloud-commitments-go/pkg/retry"
 	"github.com/LeanerCloud/cloud-commitments-go/providers/gcp/internal/recskip"
 	"github.com/LeanerCloud/cloud-commitments-go/providers/gcp/services/cloudsql"
 	"github.com/LeanerCloud/cloud-commitments-go/providers/gcp/services/cloudstorage"
@@ -69,6 +70,9 @@ type regionResult struct {
 type RecommendationsClientAdapter struct {
 	// regionsFn replaces the live region lookup; tests only.
 	regionsFn func(context.Context) ([]string, error)
+
+	// backoff overrides rateLimitBackoff; tests only.
+	backoff *retry.Config
 
 	projectID  string
 	clientOpts []option.ClientOption
@@ -253,7 +257,16 @@ func (r *RecommendationsClientAdapter) collectComputeRecs(ctx context.Context, p
 	if err != nil {
 		return nil, err
 	}
-	return client.GetRecommendations(ctx, &params)
+	// The shared concurrency slot stays held through backoff waits (up to ~7s
+	// per region): that is the intended throttle on a rate-limited project.
+	return retryRateLimited(ctx, r.backoffConfig(), "compute recommendations "+region, func(ctx context.Context) ([]common.Recommendation, error) {
+		attemptCtx, commit := recskip.Isolate(ctx)
+		recs, err := client.GetRecommendations(attemptCtx, &params)
+		if err == nil {
+			commit()
+		}
+		return recs, err
+	})
 }
 
 // isUnsupportedRecommendationService reports whether service has no
@@ -324,6 +337,10 @@ func (r *RecommendationsClientAdapter) GetAllRecommendations(ctx context.Context
 
 // getRegions retrieves available GCP regions for the project.
 func (r *RecommendationsClientAdapter) getRegions(ctx context.Context) ([]string, error) {
+	return retryRateLimited(ctx, r.backoffConfig(), "region listing", r.listRegions)
+}
+
+func (r *RecommendationsClientAdapter) listRegions(ctx context.Context) ([]string, error) {
 	if r.regionsFn != nil {
 		return r.regionsFn(ctx)
 	}

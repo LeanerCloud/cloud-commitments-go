@@ -436,6 +436,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **GCP rate limits are retried with bounded backoff instead of failing the collection.**
+  Region listing and per-region recommendation calls now retry HTTP 429, gRPC
+  `ResourceExhausted` and Compute 403 `rateLimitExceeded` / `userRateLimitExceeded`
+  (4 attempts, jittered 1s/2s/4s, stops on context cancellation); permission and
+  `quotaExceeded` errors still fail at once. Commitment purchase also retries a
+  rate-limit 403, but only when the request carries an idempotency token, so a
+  retry cannot create a second commitment.
+
 - **`providers/gcp`:** `GetExistingCommitments` no longer fails the whole region on a commitment without a VCPU resource (memory-only, GPU, local SSD: listed with `Count` 0) or with a commitment type this SDK does not know (kept as its raw string), and skips license commitments. A commitment whose type is empty, `UNDEFINED_TYPE` or `TYPE_UNSPECIFIED` still fails the listing (the last one used to be accepted and never matched, so it now fails closed). It also no longer fails above 50 commitments: the cap counts server pages (50), not items, and exceeding it returns an error with no partial list. Before, one such commitment, or the 51st, made the duplicate check fail closed for every Compute purchase in that region.
 - **Duplicate check:** Azure Advisor SQL Database reservation rows now carry `Engine` `sqlserver` and the SKU as `InstanceClass`, like the SQL client's own recommendations. They had no details, so their dedupe key never matched a held SQL commitment and the held reservation did not reduce them. Savings Plan rows keep no details, as before, and the MemoryDB details are now attached only to reservation rows (no real Advisor row is affected) (#735).
 - **Duplicate check:** the Azure SQL Database dedupe key no longer includes the zone-redundancy slot, so a held reservation stamped `zoneRedundant` now covers a recommendation stamped `none` or empty, and the reverse. A `vCore` reservation covers standard compute either way; the slot only split one pool in two and let duplicates through when the two sides disagreed. It can only over-filter: a held `vCore ZR` add-on reservation now counts toward the same pool (#715).

@@ -37,6 +37,23 @@ func Record(ctx context.Context, scope string, err error) {
 	}
 }
 
+// Isolate returns a context with its own Log and a commit func that merges it
+// into ctx's Log. A retried call commits only its successful attempt, so skips
+// recorded by an abandoned attempt are not counted again.
+func Isolate(ctx context.Context) (attemptCtx context.Context, commit func()) {
+	parent, ok := ctx.Value(logKey{}).(*Log)
+	if !ok {
+		return ctx, func() {}
+	}
+	child, l := WithLog(ctx)
+	return child, func() {
+		entries := l.Entries()
+		parent.mu.Lock()
+		parent.entries = append(parent.entries, entries...)
+		parent.mu.Unlock()
+	}
+}
+
 // Entries returns a copy of the recorded skip reasons.
 func (l *Log) Entries() []string {
 	l.mu.Lock()
