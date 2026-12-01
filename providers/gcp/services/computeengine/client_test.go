@@ -383,36 +383,6 @@ func TestComputeEngineClient_GetExistingCommitments_ListsOnlyLive(t *testing.T) 
 	assert.Equal(t, "us-central1", svc.lastListReq.GetRegion())
 }
 
-func TestComputeEngineClient_GetExistingCommitments_ItemCapStillErrors(t *testing.T) {
-	t.Parallel()
-	client, _ := NewClient("test-project", "us-central1")
-	cuds := make([]*computepb.Commitment, 0, maxCommitmentsPages+1)
-	for i := 0; i <= maxCommitmentsPages; i++ {
-		cuds = append(cuds, recentCUD())
-	}
-	client.SetCommitmentsService(&MockCommitmentsService{commitments: cuds})
-
-	got, err := client.GetExistingCommitments(context.Background())
-	require.Error(t, err)
-	assert.Nil(t, got)
-	assert.Contains(t, err.Error(), "iteration cap")
-}
-
-// Exactly maxCommitmentsPages items is still a complete list, not a cap hit.
-func TestComputeEngineClient_GetExistingCommitments_ExactlyAtCapSucceeds(t *testing.T) {
-	t.Parallel()
-	client, _ := NewClient("test-project", "us-central1")
-	cuds := make([]*computepb.Commitment, 0, maxCommitmentsPages)
-	for i := 0; i < maxCommitmentsPages; i++ {
-		cuds = append(cuds, recentCUD())
-	}
-	client.SetCommitmentsService(&MockCommitmentsService{commitments: cuds})
-
-	got, err := client.GetExistingCommitments(context.Background())
-	require.NoError(t, err)
-	assert.Len(t, got, maxCommitmentsPages)
-}
-
 func TestComputeEngineClient_GetExistingCommitments_Error(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

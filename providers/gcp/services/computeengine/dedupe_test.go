@@ -268,8 +268,9 @@ func TestCUDInventoryRejectsUnusableMetadata(t *testing.T) {
 		"missing name":       func(c *computepb.Commitment) { c.Name = nil },
 		"missing start":      func(c *computepb.Commitment) { c.StartTimestamp = nil },
 		"invalid start":      func(c *computepb.Commitment) { c.StartTimestamp = new("yesterday") },
-		"unknown family":     func(c *computepb.Commitment) { c.Type = new("FUTURE_FAMILY") },
+		"missing family":     func(c *computepb.Commitment) { c.Type = nil },
 		"undefined family":   func(c *computepb.Commitment) { c.Type = new("UNDEFINED_TYPE") },
+		"unspecified family": func(c *computepb.Commitment) { c.Type = new("TYPE_UNSPECIFIED") },
 		"unknown resource":   func(c *computepb.Commitment) { c.Resources[0].Type = new("FUTURE_RESOURCE") },
 		"undefined resource": func(c *computepb.Commitment) { c.Resources[0].Type = new("UNDEFINED_TYPE") },
 		"nil resource type":  func(c *computepb.Commitment) { c.Resources[0].Type = nil },
@@ -277,7 +278,6 @@ func TestCUDInventoryRejectsUnusableMetadata(t *testing.T) {
 		"nil vcpu amount":    func(c *computepb.Commitment) { c.Resources[1].Amount = nil },
 		"negative amount":    func(c *computepb.Commitment) { c.Resources[1].Amount = new(int64(-1)) },
 		"zero amount":        func(c *computepb.Commitment) { c.Resources[1].Amount = new(int64(0)) },
-		"missing vcpu":       func(c *computepb.Commitment) { c.Resources = c.Resources[:1] },
 		"nil resource":       func(c *computepb.Commitment) { c.Resources[0] = nil },
 		"duplicate vcpu":     func(c *computepb.Commitment) { c.Resources = append(c.Resources, c.Resources[1]) },
 	} {

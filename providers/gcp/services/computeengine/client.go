@@ -40,11 +40,12 @@ import (
 // deadline on a stalled or unexpectedly large result set.
 const maxRecsPages = 20
 
-// maxCommitmentsPages caps GCP committed-use discount iteration.
+// maxCommitmentsPages caps the number of server pages fetched when listing
+// GCP committed-use discounts.
 const maxCommitmentsPages = 50
 
 // liveCommitmentsFilter drops expired and canceled commitments server-side so
-// the item cap counts live commitments only. It is built from the SDK status
+// the page cap counts live commitments only. It is built from the SDK status
 // enum so the status names cannot drift from what the API returns.
 var liveCommitmentsFilter = fmt.Sprintf("(status != %s) (status != %s)",
 	computepb.Commitment_EXPIRED.String(), computepb.Commitment_CANCELLED.String()) //nolint:misspell // SDK identifier
@@ -261,7 +262,9 @@ func NewClient(projectID, region string, opts ...option.ClientOption) (*Client, 
 	}, nil
 }
 
-// SetCommitmentsService sets the commitments service (for testing).
+// SetCommitmentsService sets the commitments service (for testing). An injected
+// service is NOT page-capped (the cap lives in realCommitmentsService.List), so
+// test doubles must bound themselves.
 func (c *Client) SetCommitmentsService(svc CommitmentsService) {
 	c.commitmentsService = svc
 }
@@ -285,7 +288,21 @@ type realCommitmentsService struct {
 }
 
 func (r *realCommitmentsService) List(ctx context.Context, req *computepb.ListRegionCommitmentsRequest) CommitmentsIterator {
-	return r.client.List(ctx, req)
+	it := r.client.List(ctx, req)
+	fetch := it.InternalFetch
+	pages := 0
+	// Counts pages, not items, via the SDK's fetch hook (as in ListRecommendations).
+	it.InternalFetch = func(size int, token string) ([]*computepb.Commitment, string, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		if pages >= maxCommitmentsPages {
+			return nil, "", fmt.Errorf("computeengine: GetExistingCommitments page cap (%d pages) reached", maxCommitmentsPages)
+		}
+		pages++
+		return fetch(size, token)
+	}
+	return it
 }
 
 func (r *realCommitmentsService) Insert(ctx context.Context, req *computepb.InsertRegionCommitmentRequest) (CommitmentsOperation, error) {
@@ -486,7 +503,7 @@ func (c *Client) collectCommitments(ctx context.Context, svc CommitmentsService,
 	commitments := make([]common.Commitment, 0)
 
 	it := svc.List(ctx, req)
-	for pageIdx := 0; ; pageIdx++ {
+	for {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("context canceled during pagination: %w", err)
 		}
@@ -497,9 +514,9 @@ func (c *Client) collectCommitments(ctx context.Context, svc CommitmentsService,
 		if err != nil {
 			return nil, fmt.Errorf("failed to list commitments: %w", err)
 		}
-		// Checked after Done so exactly maxCommitmentsPages items still succeed.
-		if pageIdx >= maxCommitmentsPages {
-			return nil, fmt.Errorf("computeengine: GetExistingCommitments iteration cap (%d items) reached", maxCommitmentsPages)
+		// License commitments are not machine CUDs and never overlap a purchase.
+		if commitment.GetCategory() == computepb.Commitment_LICENSE.String() {
+			continue
 		}
 
 		com, err := c.convertGCPCommitmentToCommon(commitment)
@@ -541,8 +558,10 @@ func (c *Client) convertGCPCommitmentToCommon(commitment *computepb.Commitment) 
 	if err != nil {
 		return common.Commitment{}, fmt.Errorf("computeengine: commitment %q start timestamp: %w", commitment.GetName(), err)
 	}
-	if value, ok := computepb.Commitment_Type_value[commitment.GetType()]; !ok || value == int32(computepb.Commitment_UNDEFINED_TYPE) {
-		return common.Commitment{}, fmt.Errorf("computeengine: commitment %q has unknown type %q", commitment.GetName(), commitment.GetType())
+	switch commitment.GetType() {
+	case "", computepb.Commitment_UNDEFINED_TYPE.String(), computepb.Commitment_TYPE_UNSPECIFIED.String():
+		// No family to match a recommendation against: fail closed, not ignored.
+		return common.Commitment{}, fmt.Errorf("computeengine: commitment %q has no usable type %q", commitment.GetName(), commitment.GetType())
 	}
 	count, err := commitmentVCPUCount(commitment.GetResources())
 	if err != nil {

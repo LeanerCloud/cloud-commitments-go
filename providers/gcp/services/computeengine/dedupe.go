@@ -9,6 +9,8 @@ import (
 	"github.com/LeanerCloud/cloud-commitments-go/pkg/common"
 )
 
+// commitmentVCPUCount returns 0 for memory-only, GPU and local-SSD commitments;
+// the duplicate check keys on region and family, not on the count.
 func commitmentVCPUCount(resources []*computepb.ResourceCommitment) (int, error) {
 	var count int
 	seen := make(map[string]bool)
@@ -31,9 +33,6 @@ func commitmentVCPUCount(resources []*computepb.ResourceCommitment) (int, error)
 			}
 			count = int(resource.GetAmount())
 		}
-	}
-	if count == 0 {
-		return 0, fmt.Errorf("commitment has no VCPU resource; cannot determine duplicate-purchase quantity")
 	}
 	return count, nil
 }
