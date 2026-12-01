@@ -7,6 +7,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Notices
 
+- **AWS EC2 Instance Savings Plan purchases now require a region and check the looked-up offering.**
+  `PurchaseCommitment` refuses (`ErrRefusedBeforePurchase`) an EC2 Instance plan whose
+  `SavingsPlanDetails.Region` is empty; it no longer falls back to the client's
+  region, which could buy in a region nobody chose. When the offering is looked
+  up (no stored offering ID), it must also state the requested plan type, term,
+  payment option and region, and the instance family when the recommendation
+  has one (a recommendation without a family is compared on region only); otherwise the purchase is
+  refused. A stored offering ID keeps its existing, more lenient check. Compute,
+  SageMaker and Database plans are unchanged. Known callers: the MCP server
+  always passes a region for EC2 Instance plans (its argument validation
+  requires one); the CLI CSV path already refuses an empty region itself; the
+  platform and CLI recommendation paths take the region from the Cost Explorer
+  recommendation, so a recommendation stored without it is now refused.
+  Verification: real DescribeSavingsPlansOfferings responses were not verified
+  to carry the region and instanceFamily properties for EC2 Instance offerings,
+  and a missing property is refused on the looked-up path. Consumers should not
+  take this change until one read-only describe has been recorded.
+
 - **AWS ElastiCache purchases now check the approved upfront.** When
   `Recommendation.CommitmentCost` is positive, `PurchaseCommitment` reads the
   offering back by ID and refuses (`ErrRefusedBeforePurchase`) if its total

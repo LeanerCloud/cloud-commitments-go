@@ -843,14 +843,21 @@ func TestClient_FindOfferingID_AllPlanTypes(t *testing.T) {
 				Details: &common.SavingsPlanDetails{
 					PlanType:         tt.planType,
 					HourlyCommitment: 10.0,
+					InstanceFamily:   "m5",
+					Region:           "us-east-1",
 				},
 			}
 
 			if !tt.expectError {
+				offering := types.SavingsPlanOffering{OfferingId: aws.String("offering-123")}
+				if tt.planType == "EC2Instance" {
+					offering = spOfferingWithProps("offering-123", "m5", "us-east-1")
+					offering.PaymentOption = types.SavingsPlanPaymentOptionAllUpfront
+				}
 				mockSP.On("DescribeSavingsPlansOfferings", mock.Anything, mock.Anything).
 					Return(&savingsplans.DescribeSavingsPlansOfferingsOutput{
 						SearchResults: []types.SavingsPlanOffering{
-							{OfferingId: aws.String("offering-123")},
+							offering,
 						},
 					}, nil)
 			}
@@ -1130,7 +1137,7 @@ func TestFindOfferingID_EC2InstanceSendsRegionFilter(t *testing.T) {
 	t.Parallel()
 	mockSP := &MockSavingsPlansClient{}
 	t.Cleanup(func() { mockSP.AssertExpectations(t) })
-	client := &Client{client: mockSP, region: "eu-west-1", planType: types.SavingsPlanTypeEc2Instance}
+	client := &Client{client: mockSP, region: "us-east-1", planType: types.SavingsPlanTypeEc2Instance}
 
 	mockSP.On("DescribeSavingsPlansOfferings", mock.Anything,
 		mock.MatchedBy(func(in *savingsplans.DescribeSavingsPlansOfferingsInput) bool {
@@ -1144,7 +1151,7 @@ func TestFindOfferingID_EC2InstanceSendsRegionFilter(t *testing.T) {
 		})).
 		Return(&savingsplans.DescribeSavingsPlansOfferingsOutput{
 			SearchResults: []types.SavingsPlanOffering{
-				{OfferingId: aws.String("offering-eu")},
+				storedOffering("offering-eu", types.SavingsPlanTypeEc2Instance, 31536000, types.SavingsPlanPaymentOptionNoUpfront, "m5", "eu-west-1"),
 			},
 		}, nil).Once()
 
@@ -1156,6 +1163,8 @@ func TestFindOfferingID_EC2InstanceSendsRegionFilter(t *testing.T) {
 		Details: &common.SavingsPlanDetails{
 			PlanType:         "EC2Instance",
 			HourlyCommitment: 1.0,
+			InstanceFamily:   "m5",
+			Region:           "eu-west-1",
 		},
 	}
 	id, err := client.findOfferingID(context.Background(), rec, "")
@@ -1340,7 +1349,10 @@ func ec2Rec() common.Recommendation {
 // DescribeSavingsPlansOfferings API returns.
 func spOfferingWithProps(id, family, region string) types.SavingsPlanOffering {
 	return types.SavingsPlanOffering{
-		OfferingId: aws.String(id),
+		OfferingId:      aws.String(id),
+		PlanType:        types.SavingsPlanTypeEc2Instance,
+		DurationSeconds: 31536000,
+		PaymentOption:   types.SavingsPlanPaymentOptionNoUpfront,
 		Properties: []types.SavingsPlanOfferingProperty{
 			{
 				Name:  types.SavingsPlanOfferingPropertyKeyInstanceFamily,
@@ -1737,4 +1749,95 @@ func TestPurchaseCommitment_EmptyToken(t *testing.T) {
 		return rec2.attempts, res, err
 	}
 	purchasetest.RunEmptyToken(t, call, &types.ValidationException{})
+}
+
+// An EC2 Instance plan whose recommendation has no region is refused before any
+// AWS call, even when the client has a region to fall back on.
+func TestEC2InstanceSP_NoRegionRefusedBeforeAnyCall(t *testing.T) {
+	t.Parallel()
+	for _, offeringID := range []string{"", "ce-provided-offering-id-abc123"} {
+		mockSP := &MockSavingsPlansClient{}
+		client := &Client{client: mockSP, region: "us-west-2", planType: types.SavingsPlanTypeEc2Instance}
+		rec := ec2Rec()
+		rec.Details.(*common.SavingsPlanDetails).Region = ""
+		rec.Details.(*common.SavingsPlanDetails).OfferingID = offeringID
+
+		result, err := client.PurchaseCommitment(context.Background(), rec, common.PurchaseOptions{})
+
+		require.ErrorIs(t, err, common.ErrRefusedBeforePurchase)
+		assert.False(t, result.Success)
+		mockSP.AssertNotCalled(t, "DescribeSavingsPlansOfferings", mock.Anything, mock.Anything)
+		mockSP.AssertNotCalled(t, "CreateSavingsPlan", mock.Anything, mock.Anything)
+	}
+}
+
+// Compute plans are account-wide: no region on the recommendation is fine.
+func TestComputeSP_NoRegionStillResolves(t *testing.T) {
+	t.Parallel()
+	mockSP := &MockSavingsPlansClient{}
+	t.Cleanup(func() { mockSP.AssertExpectations(t) })
+	client := &Client{client: mockSP, region: "us-east-1", planType: types.SavingsPlanTypeCompute}
+	mockSP.On("DescribeSavingsPlansOfferings", mock.Anything, mock.Anything).
+		Return(&savingsplans.DescribeSavingsPlansOfferingsOutput{
+			SearchResults: []types.SavingsPlanOffering{{OfferingId: aws.String("offering-global")}},
+		}, nil).Once()
+
+	id, err := client.findOfferingID(context.Background(), spRec(), "")
+	require.NoError(t, err)
+	assert.Equal(t, "offering-global", id)
+}
+
+// The strict lookup compares what the server returned with what was asked for.
+func TestEC2InstanceSP_ResolvedOfferingMismatchRefused(t *testing.T) {
+	t.Parallel()
+	const yr = 31536000
+	cases := []struct {
+		name  string
+		offer types.SavingsPlanOffering
+		field string
+	}{
+		{"plan type", storedOffering("o", types.SavingsPlanTypeCompute, yr, types.SavingsPlanPaymentOptionNoUpfront, "m5", "us-east-1"), "plan type"},
+		{"term", storedOffering("o", types.SavingsPlanTypeEc2Instance, 3*yr, types.SavingsPlanPaymentOptionNoUpfront, "m5", "us-east-1"), "term"},
+		{"payment", storedOffering("o", types.SavingsPlanTypeEc2Instance, yr, types.SavingsPlanPaymentOptionAllUpfront, "m5", "us-east-1"), "payment option"},
+		{"region", storedOffering("o", types.SavingsPlanTypeEc2Instance, yr, types.SavingsPlanPaymentOptionNoUpfront, "m5", "eu-west-1"), "region"},
+		{"family", storedOffering("o", types.SavingsPlanTypeEc2Instance, yr, types.SavingsPlanPaymentOptionNoUpfront, "c5", "us-east-1"), "instance family"},
+		{"region missing", storedOffering("o", types.SavingsPlanTypeEc2Instance, yr, types.SavingsPlanPaymentOptionNoUpfront, "m5", ""), "region"},
+		{"family missing", storedOffering("o", types.SavingsPlanTypeEc2Instance, yr, types.SavingsPlanPaymentOptionNoUpfront, "", "us-east-1"), "instance family"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mockSP := &MockSavingsPlansClient{}
+			client := &Client{client: mockSP, region: "us-east-1", planType: types.SavingsPlanTypeEc2Instance}
+			mockSP.On("DescribeSavingsPlansOfferings", mock.Anything, mock.Anything).
+				Return(&savingsplans.DescribeSavingsPlansOfferingsOutput{SearchResults: []types.SavingsPlanOffering{tc.offer}}, nil).Once()
+
+			_, err := client.PurchaseCommitment(context.Background(), ec2Rec(), common.PurchaseOptions{})
+
+			require.ErrorIs(t, err, common.ErrRefusedBeforePurchase)
+			assert.Contains(t, err.Error(), tc.field)
+			mockSP.AssertNotCalled(t, "CreateSavingsPlan", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+// An EC2 Instance recommendation without a family still resolves when every
+// returned offering names one family: only the region is compared when no
+// family was requested.
+func TestEC2InstanceSP_EmptyFamilyStillResolves(t *testing.T) {
+	t.Parallel()
+	mockSP := &MockSavingsPlansClient{}
+	t.Cleanup(func() { mockSP.AssertExpectations(t) })
+	client := &Client{client: mockSP, region: "us-east-1", planType: types.SavingsPlanTypeEc2Instance}
+	mockSP.On("DescribeSavingsPlansOfferings", mock.Anything, mock.MatchedBy(func(in *savingsplans.DescribeSavingsPlansOfferingsInput) bool {
+		return len(in.Filters) == 1 && in.Filters[0].Name == types.SavingsPlanOfferingFilterAttributeRegion
+	})).Return(&savingsplans.DescribeSavingsPlansOfferingsOutput{
+		SearchResults: []types.SavingsPlanOffering{spOfferingWithProps("o", "m5", "us-east-1")},
+	}, nil).Once()
+	rec := ec2Rec()
+	rec.Details.(*common.SavingsPlanDetails).InstanceFamily = ""
+
+	id, err := client.findOfferingID(context.Background(), rec, "")
+	require.NoError(t, err)
+	assert.Equal(t, "o", id)
 }
