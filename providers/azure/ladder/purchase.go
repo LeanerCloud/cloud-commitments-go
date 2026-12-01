@@ -4,19 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"reflect"
-	"strconv"
-	"strings"
 
 	"github.com/LeanerCloud/cloud-commitments-go/pkg/common"
 	"github.com/LeanerCloud/cloud-commitments-go/pkg/ladder"
-)
-
-const (
-	minHourlyCommitment = 0.001
-	maxHourlyCommitment = 1000000.0
-	maxCommitmentPlaces = 5
+	"github.com/LeanerCloud/cloud-commitments-go/providers/azure/services/savingsplans"
 )
 
 // ErrLadderExecutionDisabled is returned by PurchaseLayer while the execution
@@ -130,28 +122,16 @@ func requireComputeDetails(details common.ServiceDetails) error {
 }
 
 // floorSavingsPlanAmount range-checks the hourly commitment (go#354), then
-// truncates it to maxCommitmentPlaces on a copy of the details so the caller's
+// truncates it to 5 decimals on a copy of the details so the caller's
 // authorization data is untouched.
 func floorSavingsPlanAmount(rec *common.Recommendation) error {
 	details, ok := rec.Details.(*common.SavingsPlanDetails)
 	if !ok || details == nil {
 		return fmt.Errorf("recommendation Details must be *common.SavingsPlanDetails, got %T", rec.Details)
 	}
-	amount := details.HourlyCommitment
-	if math.IsNaN(amount) || math.IsInf(amount, 0) || amount <= 0 {
-		return fmt.Errorf("SavingsPlanDetails.HourlyCommitment must be a positive finite value, got %g", amount)
-	}
-	if amount < minHourlyCommitment || amount > maxHourlyCommitment {
-		return fmt.Errorf("SavingsPlanDetails.HourlyCommitment must be between %g and %g, got %g", minHourlyCommitment, maxHourlyCommitment, amount)
-	}
-	// Truncate the decimal text, not a scaled float that could cross a boundary.
-	whole, fraction, _ := strings.Cut(strconv.FormatFloat(amount, 'f', -1, 64), ".")
-	if len(fraction) > maxCommitmentPlaces {
-		fraction = fraction[:maxCommitmentPlaces]
-	}
-	floored, err := strconv.ParseFloat(whole+"."+fraction+"0", 64)
+	floored, err := savingsplans.FloorHourlyCommitment(details.HourlyCommitment)
 	if err != nil {
-		return fmt.Errorf("parse floored commitment: %w", err)
+		return err
 	}
 	copyDetails := *details
 	copyDetails.HourlyCommitment = floored

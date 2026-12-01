@@ -6,13 +6,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/billingbenefits/armbillingbenefits"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -296,7 +293,7 @@ func TestPurchaseCommitment_Success(t *testing.T) {
 		createPoller: &mockPoller{resp: resp},
 	})
 
-	result, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{})
+	result, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), okOpts())
 	require.NoError(t, err)
 	assert.True(t, result.Success)
 	assert.Equal(t, orderID, result.CommitmentID)
@@ -307,7 +304,7 @@ func TestPurchaseCommitment_BeginCreateError(t *testing.T) {
 	c := NewClient(nil, "sub", "eastus")
 	c.SetOrderAliasClient(&mockOrderAliasClient{createErr: errors.New("begin failed")})
 
-	result, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{})
+	result, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), okOpts())
 	require.Error(t, err)
 	assert.False(t, result.Success)
 	assert.Contains(t, err.Error(), "begin failed")
@@ -320,7 +317,7 @@ func TestPurchaseCommitment_PollError(t *testing.T) {
 		createPoller: &mockPoller{err: errors.New("poll failed")},
 	})
 
-	result, err := c.PurchaseCommitment(context.Background(), makeRec("3yr"), common.PurchaseOptions{})
+	result, err := c.PurchaseCommitment(context.Background(), makeRec("3yr"), okOpts())
 	require.Error(t, err)
 	assert.False(t, result.Success)
 	assert.Contains(t, err.Error(), "poll failed")
@@ -331,7 +328,7 @@ func TestPurchaseCommitment_WrongDetails(t *testing.T) {
 	c := NewClient(nil, "sub", "eastus")
 	rec := common.Recommendation{Term: "1yr", Details: nil}
 
-	result, err := c.PurchaseCommitment(context.Background(), rec, common.PurchaseOptions{})
+	result, err := c.PurchaseCommitment(context.Background(), rec, okOpts())
 	require.Error(t, err)
 	assert.False(t, result.Success)
 	assert.Contains(t, err.Error(), "invalid service details")
@@ -340,7 +337,7 @@ func TestPurchaseCommitment_WrongDetails(t *testing.T) {
 func TestPurchaseCommitment_BadTerm(t *testing.T) {
 	t.Parallel()
 	c := NewClient(nil, "sub", "eastus")
-	result, err := c.PurchaseCommitment(context.Background(), makeRec("99yr"), common.PurchaseOptions{})
+	result, err := c.PurchaseCommitment(context.Background(), makeRec("99yr"), okOpts())
 	require.Error(t, err)
 	assert.False(t, result.Success)
 }
@@ -369,7 +366,7 @@ func TestPurchaseCommitment_DeterministicAliasNameFromToken(t *testing.T) {
 	mock1 := &mockOrderAliasClient{createPoller: &mockPoller{resp: resp}}
 	c1 := NewClient(nil, "sub", "eastus")
 	c1.SetOrderAliasClient(mock1)
-	_, err = c1.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{IdempotencyToken: token})
+	_, err = c1.PurchaseCommitment(context.Background(), makeRec("1yr"), optsWithToken(token))
 	require.NoError(t, err)
 	assert.Equal(t, wantName, mock1.capturedName)
 
@@ -377,7 +374,7 @@ func TestPurchaseCommitment_DeterministicAliasNameFromToken(t *testing.T) {
 	mock2 := &mockOrderAliasClient{createPoller: &mockPoller{resp: resp}}
 	c2 := NewClient(nil, "sub", "eastus")
 	c2.SetOrderAliasClient(mock2)
-	_, err = c2.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{IdempotencyToken: token})
+	_, err = c2.PurchaseCommitment(context.Background(), makeRec("1yr"), optsWithToken(token))
 	require.NoError(t, err)
 	assert.Equal(t, mock1.capturedName, mock2.capturedName,
 		"re-drive with the same idempotency token must reuse the alias name (PUT is idempotent)")
@@ -429,7 +426,7 @@ func TestPurchaseCommitment_TokenAliasLookup(t *testing.T) {
 			t.Parallel()
 			c := NewClient(nil, "sub", "eastus")
 			c.SetOrderAliasClient(tt.mock)
-			result, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{IdempotencyToken: token})
+			result, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), optsWithToken(token))
 			assert.Equal(t, 1, tt.mock.getCalls)
 			assert.Equal(t, tt.wantCreates, tt.mock.calls)
 			if tt.wantErr {
@@ -443,20 +440,6 @@ func TestPurchaseCommitment_TokenAliasLookup(t *testing.T) {
 			assert.Equal(t, tt.wantCreates == 0, result.ExistingCommitment)
 		})
 	}
-}
-
-// TestPurchaseCommitment_NoTokenSkipsAliasLookup pins the token-less path.
-func TestPurchaseCommitment_NoTokenSkipsAliasLookup(t *testing.T) {
-	t.Parallel()
-	id := "/providers/Microsoft.BillingBenefits/savingsPlanOrders/o"
-	m := &mockOrderAliasClient{createPoller: &mockPoller{resp: armbillingbenefits.SavingsPlanOrderAliasClientCreateResponse{
-		SavingsPlanOrderAliasModel: armbillingbenefits.SavingsPlanOrderAliasModel{ID: &id},
-	}}}
-	c := NewClient(nil, "sub", "eastus")
-	c.SetOrderAliasClient(m)
-	_, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{})
-	require.NoError(t, err)
-	assert.Zero(t, m.getCalls)
 }
 
 // TestPurchaseCommitment_MalformedTokenFailsBeforePUT verifies a non-empty token
@@ -473,7 +456,7 @@ func TestPurchaseCommitment_MalformedTokenFailsBeforePUT(t *testing.T) {
 		}}}
 		c := NewClient(nil, "sub", "eastus")
 		c.SetOrderAliasClient(mock)
-		result, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{IdempotencyToken: token})
+		result, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), optsWithToken(token))
 		require.Error(t, err)
 		assert.ErrorIs(t, err, common.ErrInvalidIdempotencyToken)
 		assert.False(t, result.Success)
@@ -484,26 +467,9 @@ func TestPurchaseCommitment_MalformedTokenFailsBeforePUT(t *testing.T) {
 	// No injected alias client and a nil credential: the token error must win
 	// over "failed to create order alias client".
 	c := NewClient(nil, "sub", "eastus")
-	_, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{IdempotencyToken: "abc"})
+	_, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), optsWithToken("abc"))
 	require.Error(t, err)
 	assert.ErrorIs(t, err, common.ErrInvalidIdempotencyToken)
-}
-
-// TestPurchaseCommitment_EmptyTokenUsesTimestampName verifies the CLI path (no
-// idempotency token) retains a non-deterministic timestamp-based alias name.
-func TestPurchaseCommitment_EmptyTokenUsesTimestampName(t *testing.T) {
-	t.Parallel()
-	orderID := "/subscriptions/sub/providers/Microsoft.BillingBenefits/savingsPlanOrders/order1"
-	resp := armbillingbenefits.SavingsPlanOrderAliasClientCreateResponse{
-		SavingsPlanOrderAliasModel: armbillingbenefits.SavingsPlanOrderAliasModel{ID: &orderID},
-	}
-	mock := &mockOrderAliasClient{createPoller: &mockPoller{resp: resp}}
-	c := NewClient(nil, "sub", "eastus")
-	c.SetOrderAliasClient(mock)
-	_, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{})
-	require.NoError(t, err)
-	assert.True(t, strings.HasPrefix(mock.capturedName, "cudly-"),
-		"empty token should keep the timestamp-based cudly-<nanos> alias name")
 }
 
 // --- HTTP client regression tests (issue #1021) ---
@@ -649,12 +615,12 @@ func TestToAzureTerm(t *testing.T) {
 		{"1yr", armbillingbenefits.TermP1Y, false},
 		{"1", armbillingbenefits.TermP1Y, false},
 		{"P1Y", armbillingbenefits.TermP1Y, false},
-		{"", armbillingbenefits.TermP1Y, false},
+		{"", "", true},
 		{"3yr", armbillingbenefits.TermP3Y, false},
 		{"3", armbillingbenefits.TermP3Y, false},
 		{"P3Y", armbillingbenefits.TermP3Y, false},
-		{"5yr", armbillingbenefits.TermP5Y, false},
-		{"P5Y", armbillingbenefits.TermP5Y, false},
+		{"5yr", "", true},
+		{"P5Y", "", true},
 		{"99yr", "", true},
 	}
 
@@ -710,7 +676,7 @@ func TestCommitmentCurrency_SameAcrossPurchase(t *testing.T) {
 	c := NewClient(nil, "sub", "eastus")
 	c.SetOrderAliasClient(alias)
 
-	_, err := c.PurchaseCommitment(context.Background(), rec, common.PurchaseOptions{})
+	_, err := c.PurchaseCommitment(context.Background(), rec, okOpts())
 	require.NoError(t, err)
 	commitment := alias.capturedBody.Properties.Commitment
 	assert.Equal(t, "JPY", *commitment.CurrencyCode)
@@ -726,7 +692,7 @@ func TestCommitmentCurrency_FailsClosed(t *testing.T) {
 			c.SetOrderAliasClient(alias)
 			rec := currencyRec(bad)
 
-			_, err := c.PurchaseCommitment(context.Background(), rec, common.PurchaseOptions{})
+			_, err := c.PurchaseCommitment(context.Background(), rec, okOpts())
 			require.Error(t, err)
 			assert.Zero(t, alias.calls)
 		})
@@ -738,7 +704,7 @@ func TestCommitmentCurrency_LowercaseNormalised(t *testing.T) {
 	alias := okAlias()
 	c := NewClient(nil, "sub", "eastus")
 	c.SetOrderAliasClient(alias)
-	_, err := c.PurchaseCommitment(context.Background(), currencyRec("eur"), common.PurchaseOptions{})
+	_, err := c.PurchaseCommitment(context.Background(), currencyRec("eur"), okOpts())
 	require.NoError(t, err)
 	assert.Equal(t, "EUR", *alias.capturedBody.Properties.Commitment.CurrencyCode)
 }
@@ -776,7 +742,7 @@ func TestPurchaseCommitment_RecommendationCurrencyCheck(t *testing.T) {
 			rec := currencyRec(tt.detailsCurrency)
 			rec.CommitmentCurrency = tt.recCurrency
 
-			result, err := c.PurchaseCommitment(context.Background(), rec, common.PurchaseOptions{})
+			result, err := c.PurchaseCommitment(context.Background(), rec, okOpts())
 			if tt.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "refusing to purchase")
@@ -797,7 +763,7 @@ func TestPurchaseCommitment_NonCurrencyErrorIsNotCurrencyRefusal(t *testing.T) {
 	c.SetOrderAliasClient(&mockOrderAliasClient{})
 	rec := currencyRec("USD")
 	rec.Term = "bogus"
-	_, err := c.PurchaseCommitment(context.Background(), rec, common.PurchaseOptions{})
+	_, err := c.PurchaseCommitment(context.Background(), rec, okOpts())
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, common.ErrCurrencyNotAccepted)
 }
@@ -868,106 +834,20 @@ func TestConvertSavingsPlan_CarriesCurrency(t *testing.T) {
 	assert.Equal(t, "EUR", got.CostCurrency)
 }
 
-// TestPurchaseCommitment_OutcomeWithoutToken: with no idempotency token an
-// error after the order alias request may have been sent is marked unknown,
-// while a definite 4xx rejection of the create request is not.
-func TestPurchaseCommitment_OutcomeWithoutToken(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name    string
-		mock    *mockOrderAliasClient
-		unknown bool
-	}{
-		{"create transport error", &mockOrderAliasClient{createErr: context.DeadlineExceeded}, true},
-		{"create 504", &mockOrderAliasClient{createErr: &azcore.ResponseError{StatusCode: http.StatusGatewayTimeout}}, true},
-		{"poll deadline", &mockOrderAliasClient{createPoller: &mockPoller{err: context.DeadlineExceeded}}, true},
-		{"poll 4xx", &mockOrderAliasClient{createPoller: &mockPoller{err: &azcore.ResponseError{StatusCode: http.StatusBadRequest}}}, true},
-		{"poll without id", &mockOrderAliasClient{createPoller: &mockPoller{}}, true},
-		{"poll canceled", &mockOrderAliasClient{createPoller: &mockPoller{err: context.Canceled}}, true},
-		{"create 400", &mockOrderAliasClient{createErr: &azcore.ResponseError{StatusCode: http.StatusBadRequest}}, false},
-		{"create 403", &mockOrderAliasClient{createErr: &azcore.ResponseError{StatusCode: http.StatusForbidden}}, false},
-		{"create 429", &mockOrderAliasClient{createErr: &azcore.ResponseError{StatusCode: http.StatusTooManyRequests}}, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			c := NewClient(nil, "sub", "eastus")
-			c.SetOrderAliasClient(tc.mock)
-			_, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{})
-			require.Error(t, err)
-			assert.Equal(t, tc.unknown, errors.Is(err, common.ErrOutcomeUnknown))
-		})
-	}
-}
-
 func TestPurchaseCommitment_TokenKeepsErrorUnmarked(t *testing.T) {
 	t.Parallel()
 	c := NewClient(nil, "sub", "eastus")
 	c.SetOrderAliasClient(&mockOrderAliasClient{createPoller: &mockPoller{err: context.DeadlineExceeded}})
-	_, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{IdempotencyToken: common.DeriveIdempotencyToken("exec-outcome", 0)})
+	_, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), optsWithToken(common.DeriveIdempotencyToken("exec-outcome", 0)))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "savings plan purchase failed", "must reach the poll, not fail on the token")
 	assert.False(t, errors.Is(err, common.ErrOutcomeUnknown))
 }
 
-type scriptedTransport struct {
-	script []int
-	puts   int
+func optsWithToken(token string) common.PurchaseOptions {
+	return common.PurchaseOptions{Source: common.PurchaseSourceCLI, IdempotencyToken: token}
 }
 
-func (s *scriptedTransport) Do(req *http.Request) (*http.Response, error) {
-	if req.Method != http.MethodPut {
-		return nil, errors.New("unexpected " + req.Method)
-	}
-	i := s.puts
-	s.puts++
-	if i >= len(s.script) {
-		return nil, errors.New("script exhausted")
-	}
-	if s.script[i] == 0 {
-		return nil, errors.New("connection reset")
-	}
-	return &http.Response{StatusCode: s.script[i], Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"X"}}`))}, nil
-}
-
-type fakeTokenCred struct{}
-
-func (fakeTokenCred) GetToken(context.Context, policy.TokenRequestOptions) (azcore.AccessToken, error) {
-	return azcore.AccessToken{Token: "t", ExpiresOn: time.Now().Add(time.Hour)}, nil
-}
-
-// TestPurchaseCommitment_RealPipelineSingleSendWithoutToken drives the real SDK
-// client, whose default retries would resend a lost PUT and let a later 4xx
-// read as a definite rejection. Without a token the PUT is sent once and a lost
-// or 5xx answer is unknown; a 4xx on the only send stays definite.
-func TestPurchaseCommitment_RealPipelineSingleSendWithoutToken(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name    string
-		script  []int
-		unknown bool
-	}{
-		{"lost then 429", []int{0, 429, 429, 429}, true},
-		{"lost then 400", []int{0, 400}, true},
-		{"lost then 409", []int{0, 409}, true},
-		{"504 then 409", []int{504, 409}, true},
-		{"single 400", []int{400, 409}, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			tr := &scriptedTransport{script: tc.script}
-			sdk, err := armbillingbenefits.NewSavingsPlanOrderAliasClient(fakeTokenCred{}, &arm.ClientOptions{ClientOptions: policy.ClientOptions{
-				Transport: tr,
-				Retry:     policy.RetryOptions{MaxRetries: 3, RetryDelay: time.Millisecond, MaxRetryDelay: time.Millisecond},
-			}})
-			require.NoError(t, err)
-			c := NewClient(nil, "sub", "eastus")
-			c.SetOrderAliasClient(&realOrderAliasClient{client: sdk})
-			_, err = c.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{})
-			require.Error(t, err)
-			assert.Equal(t, tc.unknown, errors.Is(err, common.ErrOutcomeUnknown))
-			assert.Equal(t, 1, tr.puts, "tokenless create must be sent once")
-		})
-	}
+func okOpts() common.PurchaseOptions {
+	return optsWithToken(common.DeriveIdempotencyToken("exec-ok", 0))
 }

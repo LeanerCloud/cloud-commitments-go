@@ -21,6 +21,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   is affected. Any caller that reuses one client for recommendations of several
   regions must build one client per region.
 
+- **Azure Savings Plan purchases now refuse bad input before any Azure call.**
+  `PurchaseCommitment` returns `common.ErrRefusedBeforePurchase` when the
+  purchase source or the idempotency token is empty, when the hourly
+  commitment is not a finite amount between 0.001 and 1,000,000, or when the
+  term is empty or not `1yr`/`3yr` (an empty term used to buy one year, and
+  `5yr` is no longer accepted). The commitment is truncated to 5 decimals.
+  Only the platform calls this client, and it already sends both fields.
+
 - **AWS Savings Plan recommendations no longer trigger Cost Explorer coverage calls.**
   Since the Savings Plan identity change (`ResourceType` such as `Compute` or
   `EC2Instance:<family>` and `Region` now filled in), `AttachDailyUsageHistory`

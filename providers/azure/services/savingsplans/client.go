@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/billingbenefits/armbillingbenefits"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/reservations/armreservations"
@@ -369,9 +368,8 @@ func savingsPlanSKUName(planType string) (string, error) {
 // creating a second savings plan. When opts.IdempotencyToken is set (the
 // purchase-execution path), the alias name is derived deterministically from it
 // via common.OrderIDFromToken so a re-drive of a stranded execution (issue
-// #636) re-PUTs the same alias instead of double-buying. When the token is empty
-// (the CLI path, which has no owning execution), the prior timestamp-based name
-// is retained. A non-empty malformed token returns an error wrapping
+// #636) re-PUTs the same alias instead of double-buying. An empty token is
+// refused before any PUT, and a malformed token returns an error wrapping
 // common.ErrInvalidIdempotencyToken before any PUT.
 func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendation, opts common.PurchaseOptions) (common.PurchaseResult, error) {
 	result := common.PurchaseResult{
@@ -381,23 +379,22 @@ func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendati
 		Timestamp:      time.Now(),
 	}
 
-	spDetails, ok := rec.Details.(*common.SavingsPlanDetails)
-	if !ok {
-		result.Error = fmt.Errorf("invalid service details for Azure Savings Plans")
+	spDetails, err := checkPurchase(rec, opts)
+	if err != nil {
+		result.Error = err
 		return result, result.Error
 	}
 
+	result.Recommendation.Details = spDetails
 	body, err := c.purchaseOrderBody(rec, spDetails)
 	if err != nil {
 		result.Error = err
 		return result, result.Error
 	}
-	// Derive a deterministic alias name from the idempotency token when present
-	// so a re-drive PUTs the same alias (idempotent), falling back to the prior
-	// timestamp-based name on the CLI path (empty token). A malformed non-empty
-	// token fails here, before the body or alias client exists, so it can never
-	// downgrade to a non-idempotent purchase.
-	aliasName, err := common.OrderIDFromToken(opts.IdempotencyToken, fmt.Sprintf("cudly-%d", time.Now().UnixNano()))
+	// Derive a deterministic alias name from the idempotency token so a
+	// re-drive PUTs the same alias (idempotent). A malformed token fails here,
+	// before the alias client exists.
+	aliasName, err := common.OrderIDFromToken(opts.IdempotencyToken, "")
 	if err != nil {
 		result.Error = err
 		return result, result.Error
@@ -409,7 +406,7 @@ func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendati
 		return result, result.Error
 	}
 
-	orderID, err := existingOrderID(ctx, aliasClient, aliasName, opts.IdempotencyToken)
+	orderID, err := existingOrderID(ctx, aliasClient, aliasName)
 	if err != nil {
 		result.Error = err
 		return result, result.Error
@@ -421,9 +418,9 @@ func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendati
 		return result, nil
 	}
 
-	poller, err := beginCreate(ctx, aliasClient, aliasName, body, opts.IdempotencyToken)
+	poller, err := aliasClient.BeginCreate(ctx, aliasName, body, nil)
 	if err != nil {
-		result.Error = unknownUnlessToken(opts.IdempotencyToken, fmt.Errorf("failed to begin savings plan purchase: %w", err), definiteRejection(err))
+		result.Error = fmt.Errorf("failed to begin savings plan purchase: %w", err)
 		return result, result.Error
 	}
 
@@ -431,7 +428,7 @@ func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendati
 	// the order may still exist and is not told apart from a lost answer here.
 	resp, err := poller.PollUntilDone(ctx, nil)
 	if err != nil {
-		result.Error = unknownUnlessToken(opts.IdempotencyToken, fmt.Errorf("savings plan purchase failed: %w", err), false)
+		result.Error = fmt.Errorf("savings plan purchase failed: %w", err)
 		return result, result.Error
 	}
 
@@ -439,21 +436,17 @@ func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendati
 		result.CommitmentID = *resp.ID
 		result.Success = true
 	} else {
-		result.Error = unknownUnlessToken(opts.IdempotencyToken, fmt.Errorf("purchase response missing ID"), false)
+		result.Error = fmt.Errorf("purchase response missing ID")
 		return result, result.Error
 	}
 
 	return result, nil
 }
 
-// existingOrderID looks up the order alias a re-drive would PUT again; without
-// an idempotency token there is no stable alias and it does nothing. It returns the alias resource id (what the create path reports) of a Succeeded alias, "" when the alias does not exist
+// existingOrderID looks up the order alias a re-drive would PUT again. It returns the alias resource id (what the create path reports) of a Succeeded alias, "" when the alias does not exist
 // (404), and an error for any other state or failure so nothing is bought
 // while the outcome of an earlier attempt is unknown.
-func existingOrderID(ctx context.Context, aliasClient SavingsPlanOrderAliasAPI, aliasName, token string) (string, error) {
-	if token == "" {
-		return "", nil
-	}
+func existingOrderID(ctx context.Context, aliasClient SavingsPlanOrderAliasAPI, aliasName string) (string, error) {
 	got, err := aliasClient.Get(ctx, aliasName, nil)
 	if err != nil {
 		if isNotFound(err) {
@@ -472,34 +465,6 @@ func existingOrderID(ctx context.Context, aliasClient SavingsPlanOrderAliasAPI, 
 }
 
 func isSet(s *string) bool { return s != nil && *s != "" }
-
-// beginCreate sends the alias PUT. Without a token a resent PUT could hide a
-// lost first one behind a later definite answer (for example a 409 for the
-// alias the first PUT created), so it is a single attempt.
-func beginCreate(ctx context.Context, aliasClient SavingsPlanOrderAliasAPI, aliasName string, body armbillingbenefits.SavingsPlanOrderAliasModel, token string) (SavingsPlanOrderAliasPoller, error) {
-	if token == "" {
-		ctx = policy.WithRetryOptions(ctx, policy.RetryOptions{MaxRetries: -1})
-	}
-	return aliasClient.BeginCreate(ctx, aliasName, body, nil)
-}
-
-// definiteRejection reports whether err is an HTTP 4xx answer from Azure, which
-// refuses the request before it creates anything.
-func definiteRejection(err error) bool {
-	var respErr *azcore.ResponseError
-	return errors.As(err, &respErr) && respErr.StatusCode >= http.StatusBadRequest && respErr.StatusCode < http.StatusInternalServerError
-}
-
-// unknownUnlessToken marks err common.ErrOutcomeUnknown when the alias PUT may
-// have been accepted and no token makes the alias name stable: a new run could
-// not find the order and would buy again. With a token the alias lookup
-// protects a re-drive, so err is returned unchanged, as it is when definite.
-func unknownUnlessToken(token string, err error, definite bool) error {
-	if token != "" || definite {
-		return err
-	}
-	return fmt.Errorf("%w: the savings plan order may exist; check the Azure portal before retrying: %w", common.ErrOutcomeUnknown, err)
-}
 
 func isNotFound(err error) bool {
 	var respErr *azcore.ResponseError
@@ -625,14 +590,12 @@ func toAzureBillingPlan(p common.PaymentOption) (*armbillingbenefits.BillingPlan
 // toAzureTerm converts a CUDly term string to an armbillingbenefits.Term.
 func toAzureTerm(term common.Term) (armbillingbenefits.Term, error) {
 	switch term {
-	case common.Term1Year, "1", "P1Y", "":
+	case common.Term1Year, "1", "P1Y":
 		return armbillingbenefits.TermP1Y, nil
 	case common.Term3Year, "3", "P3Y":
 		return armbillingbenefits.TermP3Y, nil
-	case "5yr", "5", "P5Y":
-		return armbillingbenefits.TermP5Y, nil
 	default:
-		return "", fmt.Errorf("unsupported savings plan term: %s", term)
+		return "", fmt.Errorf("unsupported savings plan term %q: %w", term, common.ErrRefusedBeforePurchase)
 	}
 }
 

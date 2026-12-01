@@ -32,7 +32,7 @@ func TestPurchaseCommitment_BillingPlanOnAliasBody(t *testing.T) {
 			c := NewClient(nil, "sub", "eastus")
 			c.SetOrderAliasClient(alias)
 
-			_, err := c.PurchaseCommitment(context.Background(), rec, common.PurchaseOptions{})
+			_, err := c.PurchaseCommitment(context.Background(), rec, okOpts())
 			require.NoError(t, err)
 			require.NotNil(t, alias.capturedBody.Properties)
 			assert.Equal(t, tc.want, alias.capturedBody.Properties.BillingPlan)
@@ -51,7 +51,7 @@ func TestPurchaseCommitment_UnsupportedPaymentOptionFailsBeforePUT(t *testing.T)
 			c := NewClient(nil, "sub", "eastus")
 			c.SetOrderAliasClient(alias)
 
-			res, err := c.PurchaseCommitment(context.Background(), rec, common.PurchaseOptions{})
+			res, err := c.PurchaseCommitment(context.Background(), rec, okOpts())
 			require.Error(t, err)
 			assert.False(t, res.Success)
 			assert.Contains(t, err.Error(), "payment option")

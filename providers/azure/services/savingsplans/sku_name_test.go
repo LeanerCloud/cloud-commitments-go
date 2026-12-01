@@ -37,7 +37,7 @@ func purchasedSKU(t *testing.T, rec common.Recommendation) string {
 	c := NewClient(nil, "sub", "eastus")
 	c.SetOrderAliasClient(alias)
 
-	_, err := c.PurchaseCommitment(context.Background(), rec, common.PurchaseOptions{})
+	_, err := c.PurchaseCommitment(context.Background(), rec, okOpts())
 	require.NoError(t, err)
 
 	require.NotNil(t, alias.capturedBody.SKU)
@@ -79,7 +79,7 @@ func TestSKUName_UnknownPlanTypeFailsClosed(t *testing.T) {
 			c.SetOrderAliasClient(alias)
 			rec := skuRec(planType)
 
-			result, err := c.PurchaseCommitment(context.Background(), rec, common.PurchaseOptions{})
+			result, err := c.PurchaseCommitment(context.Background(), rec, okOpts())
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "no known Azure savings plan SKU")
 			assert.False(t, result.Success)
