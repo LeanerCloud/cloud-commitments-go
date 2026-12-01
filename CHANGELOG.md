@@ -7,6 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Notices
 
+- **GCP `GetRecommendations` reports failed regions as a partial result.**
+  When some regions fail and others succeed, it returns the successful
+  recommendations together with a partial error where it returned a nil error.
+  Detect it with `gcp.AsPartialResult(err)`: `FailedRegions()` names the failed
+  regions, whose recommendations are unknown and must not be evicted, and
+  `SkippedCount()` and `SkipReasons()` describe dropped recommendations. The
+  error unwraps to every region's error, so `errors.Is` sees every cause; detect
+  the partial first with `gcp.AsPartialResult` and classify each cause yourself,
+  not the aggregate. Its message lists region names only. Callers that treat a
+  nil error as a complete collection must handle it.
+  All-regions-failed still returns an error with no recommendations.
+
 - **GCP permission errors are classified by reason and returned.**
   `gcp.IsPermissionError` is now true for a googleapi 403 only when its reason is
   `forbidden` or `insufficientPermissions`; a bare 403 or `rateLimitExceeded`,

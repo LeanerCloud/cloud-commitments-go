@@ -30,3 +30,16 @@ func TestPartialResultError(t *testing.T) {
 	assert.Contains(t, err.Error(), "2 recommendation(s) skipped")
 	assert.Contains(t, err.Error(), "a: one; b: two")
 }
+
+func TestPartialResultError_RegionFailures(t *testing.T) {
+	t.Parallel()
+	a, b := errors.New("cause a project_number:123"), errors.New("cause b")
+	e := &PartialResultError{Failed: []RegionFailure{{Region: "r1", Err: a}, {Region: "r2", Err: b}}}
+
+	assert.Equal(t, []string{"r1", "r2"}, e.FailedRegions())
+	assert.ErrorIs(t, e, a)
+	assert.ErrorIs(t, e, b)
+	assert.Equal(t, "gcp recommendations: 2 region(s) failed: r1, r2", e.Error())
+	assert.Equal(t, "gcp recommendations: incomplete result", (&PartialResultError{}).Error())
+	assert.Equal(t, "gcp recommendations: 1 recommendation(s) skipped: x", (&PartialResultError{Skipped: []string{"x"}}).Error())
+}

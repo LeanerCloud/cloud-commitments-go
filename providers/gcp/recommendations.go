@@ -3,6 +3,7 @@ package gcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -84,12 +85,11 @@ type RecommendationsClientAdapter struct {
 //     recommender, the only GCP service with a project-scoped commitment
 //     recommender (issue #294).
 //
-// Behavior change vs the previous nested for-loops: per-(region, service)
-// errors that were previously silently swallowed (`if err == nil { ... }`
-// shape) are now logged at WARN with region+service identifiers so
-// misconfigured projects are diagnosable. Errors do NOT cancel siblings —
-// each goroutine returns nil to its errgroup, matching the previous
-// silent-skip-on-err semantics.
+// Per-region errors are logged at WARN with region identifiers and do NOT
+// cancel siblings: each goroutine returns nil to its errgroup. When some but
+// not all regions fail, the successful recommendations are returned with a
+// partial error naming the failed regions (AsPartialResult); when all fail,
+// an error is returned with no recommendations.
 //
 // After the outer Wait(), ctx.Err() is checked and propagated so a canceled
 // parent ctx surfaces as context.Canceled / context.DeadlineExceeded rather
@@ -181,12 +181,19 @@ func (r *RecommendationsClientAdapter) GetRecommendations(ctx context.Context, p
 // *recskip.PartialResultError returned alongside the recommendations that did
 // succeed. A hard error wins and returns no recommendations, as before.
 func withSkips(recs []common.Recommendation, err error, skips *recskip.Log) ([]common.Recommendation, error) {
-	if err != nil {
+	var partial *recskip.PartialResultError
+	if err != nil && !errors.As(err, &partial) {
 		return nil, err
 	}
 	if skipped := skips.Entries(); len(skipped) > 0 {
 		sort.Strings(skipped)
-		return recs, &recskip.PartialResultError{Skipped: skipped}
+		if partial == nil {
+			partial = &recskip.PartialResultError{}
+		}
+		partial.Skipped = skipped
+	}
+	if partial != nil {
+		return recs, partial
 	}
 	return recs, nil
 }
@@ -200,13 +207,13 @@ func withSkips(recs []common.Recommendation, err error, skips *recskip.Log) ([]c
 // makes a broken run indistinguishable from "no savings available": the
 // scheduler would count the account as succeeded, evict its previously
 // collected rows, and clear last_collection_error (COR-03). Partial failure
-// is tolerated: if at least one call succeeded, the successful results are
-// returned with a nil error (failures were already logged at WARN in
-// collectRegion).
+// returns the successful results together with a partial error naming the
+// failed regions (see AsPartialResult), so callers keep those regions' rows.
 func mergeRegionResults(sortedRegions []string, results map[string]regionResult) ([]common.Recommendation, error) {
 	attempted := 0
 	failed := 0
 	var lastErr error
+	var failedRegions []recskip.RegionFailure
 	total := 0
 	for _, region := range sortedRegions {
 		res := results[region]
@@ -220,10 +227,16 @@ func mergeRegionResults(sortedRegions []string, results map[string]regionResult)
 		if res.lastErr != nil {
 			lastErr = res.lastErr
 		}
+		if res.failed > 0 {
+			failedRegions = append(failedRegions, recskip.RegionFailure{Region: region, Err: res.lastErr})
+		}
 		merged = append(merged, res.compute...)
 	}
 	if failed > 0 && failed == attempted {
 		return nil, fmt.Errorf("all %d GCP recommendation service calls failed across %d regions: %w", failed, len(sortedRegions), lastErr)
+	}
+	if len(failedRegions) > 0 {
+		return merged, &recskip.PartialResultError{Failed: failedRegions}
 	}
 	return merged, nil
 }
@@ -279,10 +292,10 @@ func (r *RecommendationsClientAdapter) collectUnsupportedRecs(ctx context.Contex
 }
 
 // collectRegion fetches Compute Engine CUD recommendations for a single
-// region. An error is logged at WARN with the region tag and does not fail the
-// region on its own; the returned regionResult carries the attempted/failed
-// call counts and the error so mergeRegionResults can fail loud when EVERY
-// attempted call across all regions errored (COR-03).
+// region. An error is logged at WARN with the region tag and does not cancel
+// siblings; the returned regionResult carries the attempted/failed call counts
+// and the error so mergeRegionResults can report the failed regions, and fail
+// loud when EVERY attempted call across all regions errored (COR-03).
 func (r *RecommendationsClientAdapter) collectRegion(ctx context.Context, params common.RecommendationParams, region string) regionResult {
 	if !common.ShouldIncludeService(params, common.ServiceCompute) {
 		return regionResult{}

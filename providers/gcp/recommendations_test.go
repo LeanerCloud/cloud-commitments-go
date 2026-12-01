@@ -282,29 +282,54 @@ func TestMergeRegionResults_AllAttemptedFailed(t *testing.T) {
 	assert.Nil(t, recs)
 }
 
-// TestMergeRegionResults_PartialFailureStillSucceeds pins the tolerated
-// partial-failure behavior: a single successful (region, service) call is
-// enough for the merge to return its recommendations with a nil error.
-func TestMergeRegionResults_PartialFailureStillSucceeds(t *testing.T) {
+// TestMergeRegionResults_PartialFailureReturnsPartialError pins that a region
+// failure next to a success returns the successful recommendations together
+// with a partial error naming the failed regions, so callers do not treat the
+// failed regions as collected and evict their stored rows.
+func TestMergeRegionResults_PartialFailureReturnsPartialError(t *testing.T) {
 	t.Parallel()
 	throttleErr := errors.New("googleapi: Error 429: quota exceeded")
 	computeRec := common.Recommendation{Service: common.ServiceCompute, Provider: common.ProviderGCP, Region: "us-central1"}
+	regions := []string{"asia-east1", "europe-west1", "us-central1"}
 
 	results := map[string]regionResult{
-		"europe-west1": {attempted: 4, failed: 4, lastErr: throttleErr},
-		"us-central1": {
-			compute:   []common.Recommendation{computeRec},
-			attempted: 4,
-			failed:    3,
-			lastErr:   throttleErr,
-		},
+		"asia-east1":   {attempted: 1, failed: 1, lastErr: throttleErr},
+		"europe-west1": {attempted: 1, failed: 1, lastErr: throttleErr},
+		"us-central1":  {compute: []common.Recommendation{computeRec}, attempted: 1},
 	}
 
-	recs, err := mergeRegionResults([]string{"europe-west1", "us-central1"}, results)
+	recs, err := mergeRegionResults(regions, results)
 
-	require.NoError(t, err, "partial failure must still return the successful calls' recs")
 	require.Len(t, recs, 1)
 	assert.Equal(t, "us-central1", recs[0].Region)
+	typed, ok := AsPartialResult(err)
+	require.True(t, ok)
+	assert.True(t, typed.Partial())
+	assert.Equal(t, []string{"asia-east1", "europe-west1"}, typed.FailedRegions())
+	assert.ErrorIs(t, err, throttleErr)
+	assert.Contains(t, err.Error(), "asia-east1")
+	assert.NotContains(t, err.Error(), "429", "region causes stay out of the message")
+
+	t.Run("every region cause stays reachable, independent of region order", func(t *testing.T) {
+		denied := status.Error(codes.PermissionDenied, "denied")
+		_, orderErr := mergeRegionResults([]string{"a", "b", "c"}, map[string]regionResult{
+			"a": {attempted: 1, failed: 1, lastErr: denied},
+			"b": {attempted: 1, failed: 1, lastErr: throttleErr},
+			"c": {compute: []common.Recommendation{computeRec}, attempted: 1},
+		})
+		assert.True(t, IsPermissionError(orderErr))
+		assert.ErrorIs(t, orderErr, throttleErr)
+	})
+	t.Run("skips merge into the same partial error", func(t *testing.T) {
+		ctx, l := recskip.WithLog(context.Background())
+		recskip.Record(ctx, "computeengine us-central1", errors.New("non-USD amount"))
+		got, merged := withSkips(recs, err, l)
+		require.Len(t, got, 1)
+		var pe *recskip.PartialResultError
+		require.ErrorAs(t, merged, &pe)
+		assert.Equal(t, []string{"asia-east1", "europe-west1"}, pe.FailedRegions())
+		assert.Equal(t, 1, pe.SkippedCount())
+	})
 }
 
 // TestMergeRegionResults_NoAttemptsIsNotAFailure asserts the guard does not

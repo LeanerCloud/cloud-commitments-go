@@ -167,7 +167,14 @@ func TestComputeRecommendationsThroughSDK(t *testing.T) {
 				assert.Contains(t, err.Error(), "all 2 GCP recommendation service calls failed across 2 regions")
 				assert.Nil(t, recs)
 			} else {
-				require.NoError(t, err)
+				if len(tc.failure) == 1 {
+					partial, ok := AsPartialResult(err)
+					require.True(t, ok)
+					assert.True(t, partial.Partial())
+					assert.Equal(t, []string{"europe-west1"}, partial.FailedRegions())
+				} else {
+					require.NoError(t, err)
+				}
 				var savings []float64
 				for _, rec := range recs {
 					assert.Equal(t, common.ProviderGCP, rec.Provider)

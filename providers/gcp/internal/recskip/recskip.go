@@ -44,10 +44,21 @@ func (l *Log) Entries() []string {
 	return append([]string(nil), l.entries...)
 }
 
-// PartialResultError reports that a collection dropped recommendations it
-// could not convert (non-USD currency, malformed amount, unrecognized term).
-// The recommendations that did succeed are returned alongside it.
+// RegionFailure is one region whose collection errored.
+type RegionFailure struct {
+	Err    error
+	Region string
+}
+
+// PartialResultError reports that a collection is incomplete: it dropped
+// recommendations it could not convert (non-USD currency, malformed amount,
+// unrecognized term) and/or some regions failed outright. The recommendations
+// that did succeed are returned alongside it.
 type PartialResultError struct {
+	// Failed lists the regions whose collection errored; their rows are unknown,
+	// not empty, so callers must not evict what they stored for them.
+	Failed []RegionFailure
+	// Skipped holds the dropped recommendations' reasons.
 	Skipped []string
 }
 
@@ -62,6 +73,38 @@ func (e *PartialResultError) SkippedCount() int { return len(e.Skipped) }
 // SkipReasons returns a copy of the per-recommendation skip reasons.
 func (e *PartialResultError) SkipReasons() []string { return append([]string(nil), e.Skipped...) }
 
+// FailedRegions returns the names of the regions whose collection failed.
+func (e *PartialResultError) FailedRegions() []string {
+	names := make([]string, 0, len(e.Failed))
+	for _, f := range e.Failed {
+		names = append(names, f.Region)
+	}
+	return names
+}
+
+// Unwrap exposes every region's error to errors.Is and errors.As.
+func (e *PartialResultError) Unwrap() []error {
+	errs := make([]error, 0, len(e.Failed))
+	for _, f := range e.Failed {
+		if f.Err != nil {
+			errs = append(errs, f.Err)
+		}
+	}
+	return errs
+}
+
+// Error lists the failed region names but not their causes, which can carry
+// project identifiers; the causes stay reachable through Unwrap.
 func (e *PartialResultError) Error() string {
-	return fmt.Sprintf("gcp recommendations: %d recommendation(s) skipped: %s", len(e.Skipped), strings.Join(e.Skipped, "; "))
+	var parts []string
+	if len(e.Failed) > 0 {
+		parts = append(parts, fmt.Sprintf("%d region(s) failed: %s", len(e.Failed), strings.Join(e.FailedRegions(), ", ")))
+	}
+	if len(e.Skipped) > 0 {
+		parts = append(parts, fmt.Sprintf("%d recommendation(s) skipped: %s", len(e.Skipped), strings.Join(e.Skipped, "; ")))
+	}
+	if len(parts) == 0 {
+		return "gcp recommendations: incomplete result"
+	}
+	return "gcp recommendations: " + strings.Join(parts, "; ")
 }
