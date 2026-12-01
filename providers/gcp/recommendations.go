@@ -123,15 +123,10 @@ func (r *RecommendationsClientAdapter) GetRecommendations(ctx context.Context, p
 	// Get list of regions to check
 	regions, err := r.getRegions(ctx)
 	if err != nil {
-		// Permission errors (403 / missing compute.regions.list) mean the
-		// service account lacks Compute Viewer on this project. Log at Warn
-		// so it doesn't spam as ERROR in Lambda — the application-layer auth
-		// still works; only GCP recommendations for this account are skipped.
-		// See issue #247. A canceled ctx never reaches this branch (guarded
-		// above), so a genuine 403 is the only thing swallowed here.
+		// A missing role must surface as an error: an empty success makes
+		// callers treat the account as fully collected and evict its rows.
 		if IsPermissionError(err) {
-			logging.Warnf("GCP account %s: skipping recommendations — insufficient Compute permission to list regions (grant roles/compute.viewer): %v", r.projectID, err)
-			return []common.Recommendation{}, nil
+			return nil, fmt.Errorf("failed to get regions: %w", &PermissionDeniedError{ProjectID: r.projectID, Err: err})
 		}
 		return nil, fmt.Errorf("failed to get regions: %w", err)
 	}

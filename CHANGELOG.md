@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Notices
 
+- **GCP permission errors are classified by reason and returned.**
+  `gcp.IsPermissionError` is now true for a googleapi 403 only when its reason is
+  `forbidden` or `insufficientPermissions`; a bare 403 or `rateLimitExceeded`,
+  `quotaExceeded` and `accessNotConfigured` are ordinary errors. gRPC
+  `PermissionDenied` is unchanged. `GetRecommendations` now returns an error
+  where it returned `([], nil)` for a permission failure on the regions lookup,
+  so callers no longer treat a lost role as an empty, complete collection. The
+  error wraps the new exported `gcp.PermissionDeniedError`.
+
 - **Azure search reservations are upfront-only (#38).** `search` purchases and
   offering quotes with `monthly` or `no-upfront` are refused before any request,
   because the Capacity catalog does not recognise `SearchService`. Monthly stays

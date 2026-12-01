@@ -99,19 +99,13 @@ func TestRecommendationsClientAdapter_GetRecommendationsForService(t *testing.T)
 		projectID: "test-project",
 	}
 
-	// Without real GCP credentials the regions call will fail. Since issue
-	// #247, permission errors (403) return ([], nil) instead of an error, so
-	// we can only assert that the call does not panic. Non-permission errors
-	// (network timeout, invalid project) still propagate as errors — but we
-	// cannot predict which path the test environment will take without
-	// mocking the provider. Structure is verified in fields/context tests.
+	// Without real GCP credentials the regions call fails with an error
+	// (permission or otherwise); which one depends on the environment. Assert
+	// only that the call does not panic and that a nil error carries a slice.
 	recs, err := adapter.GetRecommendationsForService(ctx, common.ServiceCompute)
-	if err != nil {
-		// non-permission failure: function returned an error as expected
-		return
+	if err == nil {
+		assert.NotNil(t, recs)
 	}
-	// permission failure path (issue #247): returns empty slice, no error
-	assert.NotNil(t, recs)
 }
 
 func TestRecommendationsClientAdapter_GetAllRecommendations(t *testing.T) {
@@ -122,13 +116,10 @@ func TestRecommendationsClientAdapter_GetAllRecommendations(t *testing.T) {
 	}
 
 	// Same environment-sensitivity caveat as GetRecommendationsForService.
-	// Assert no panic; accept either ([], nil) for permission errors or
-	// (nil, err) for other failures.
 	recs, err := adapter.GetAllRecommendations(ctx)
-	if err != nil {
-		return
+	if err == nil {
+		assert.NotNil(t, recs)
 	}
-	assert.NotNil(t, recs)
 }
 
 func TestRecommendationsClientAdapter_Fields(t *testing.T) {
@@ -463,14 +454,21 @@ func TestGetRecommendations_ExplicitCloudStorageIgnoresOccupiedSemaphore(t *test
 
 func TestGetRecommendations_RegionLookupErrorClassification(t *testing.T) {
 	t.Parallel()
+	g403 := func(reason string) error {
+		return &googleapi.Error{Code: 403, Errors: []googleapi.ErrorItem{{Reason: reason}}}
+	}
 	tests := []struct {
-		name    string
-		err     error
-		wantErr bool
+		name     string
+		err      error
+		wantPerm bool
 	}{
-		{"googleapi 403 is skipped", &googleapi.Error{Code: 403, Message: "Required 'compute.regions.list' permission"}, false},
-		{"grpc PermissionDenied is skipped", status.Error(codes.PermissionDenied, "denied"), false},
-		{"untyped 403 permission string propagates", errors.New("403 permission denied"), true},
+		{"403 forbidden is a permission error", g403("forbidden"), true},
+		{"403 insufficientPermissions is a permission error", g403("insufficientPermissions"), true},
+		{"grpc PermissionDenied is a permission error", status.Error(codes.PermissionDenied, "denied"), true},
+		{"403 rateLimitExceeded is an ordinary error", g403("rateLimitExceeded"), false},
+		{"403 quotaExceeded is an ordinary error", g403("quotaExceeded"), false},
+		{"403 accessNotConfigured is an ordinary error", g403("accessNotConfigured"), false},
+		{"untyped 403 permission string is an ordinary error", errors.New("403 permission denied"), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -480,13 +478,12 @@ func TestGetRecommendations_RegionLookupErrorClassification(t *testing.T) {
 				regionsFn: func(context.Context) ([]string, error) { return nil, tt.err },
 			}
 			recs, err := adapter.GetAllRecommendations(context.Background())
-			if tt.wantErr {
-				require.Error(t, err)
-				assert.ErrorContains(t, err, "failed to get regions")
-				return
-			}
-			require.NoError(t, err)
-			assert.Empty(t, recs)
+			require.Error(t, err)
+			assert.Nil(t, recs)
+			assert.ErrorContains(t, err, "failed to get regions")
+			var pde *PermissionDeniedError
+			assert.Equal(t, tt.wantPerm, errors.As(err, &pde))
+			assert.Equal(t, tt.wantPerm, IsPermissionError(err))
 		})
 	}
 }

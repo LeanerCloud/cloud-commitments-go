@@ -10,6 +10,23 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func forbidden403() *googleapi.Error {
+	return &googleapi.Error{Code: 403, Message: "forbidden", Errors: []googleapi.ErrorItem{{Reason: "forbidden"}}}
+}
+
+func TestIsPermissionError_403ByReason(t *testing.T) {
+	t.Parallel()
+	for reason, want := range map[string]bool{
+		"forbidden": true, "insufficientPermissions": true,
+		"rateLimitExceeded": false, "quotaExceeded": false, "accessNotConfigured": false, "": false,
+	} {
+		err := &googleapi.Error{Code: 403, Errors: []googleapi.ErrorItem{{Reason: reason}}}
+		if got := IsPermissionError(err); got != want {
+			t.Errorf("reason %q: got %v, want %v", reason, got, want)
+		}
+	}
+}
+
 func TestIsPermissionError(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -24,13 +41,13 @@ func TestIsPermissionError(t *testing.T) {
 		},
 		{
 			name: "googleapi 403 direct",
-			err:  &googleapi.Error{Code: 403, Message: "Required 'compute.regions.list' permission"},
+			err:  forbidden403(),
 			want: true,
 		},
 		{
 			name: "googleapi 403 wrapped via fmt.Errorf",
 			err: fmt.Errorf("failed to list regions: %w",
-				&googleapi.Error{Code: 403, Message: "permission denied"}),
+				forbidden403()),
 			want: true,
 		},
 		{

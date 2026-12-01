@@ -3,6 +3,7 @@ package gcp
 
 import (
 	"errors"
+	"fmt"
 
 	"google.golang.org/api/googleapi"
 	"google.golang.org/grpc/codes"
@@ -17,8 +18,10 @@ import (
 // should not drown out other signals in the log stream.
 //
 // It returns true for:
-//   - *googleapi.Error with Code == 403 (REST surface, e.g. compute REST
-//     client returns "googleapi: Error 403: Required '...' permission")
+//   - *googleapi.Error with Code == 403 whose reason is "forbidden" or
+//     "insufficientPermissions". The Compute API also answers 403 for
+//     rateLimitExceeded, quotaExceeded and accessNotConfigured; those are
+//     transient or configuration failures, not a missing role.
 //   - gRPC status with codes.PermissionDenied (gRPC surface, e.g. when
 //     a client uses the gRPC transport rather than REST)
 //
@@ -33,7 +36,7 @@ func IsPermissionError(err error) bool {
 
 	var gerr *googleapi.Error
 	if errors.As(err, &gerr) && gerr.Code == 403 {
-		return true
+		return hasPermissionReason(gerr)
 	}
 
 	if s, ok := status.FromError(err); ok && s.Code() == codes.PermissionDenied {
@@ -42,3 +45,27 @@ func IsPermissionError(err error) bool {
 
 	return false
 }
+
+func hasPermissionReason(gerr *googleapi.Error) bool {
+	for _, e := range gerr.Errors {
+		if e.Reason == "forbidden" || e.Reason == "insufficientPermissions" {
+			return true
+		}
+	}
+	return false
+}
+
+// PermissionDeniedError reports that the service account lacks the IAM role
+// needed to collect for ProjectID. It is returned instead of an empty result
+// so callers cannot mistake a lost role for "no savings available".
+// It is constructed only for the region-listing step of GetRecommendations.
+type PermissionDeniedError struct {
+	Err       error
+	ProjectID string
+}
+
+func (e *PermissionDeniedError) Error() string {
+	return fmt.Sprintf("GCP project %s: insufficient permission to list regions (grant roles/compute.viewer): %v", e.ProjectID, e.Err)
+}
+
+func (e *PermissionDeniedError) Unwrap() error { return e.Err }
