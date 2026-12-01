@@ -330,6 +330,11 @@ const sessionTimeoutFragment = "Session timed out"
 // bound is purchaseMaxAttempts.
 var errRetryabilityUnknown = errors.New("purchase retryability unknown: response body did not read completely")
 
+// errPurchaseAmbiguous tags a purchase POST failure that may have committed: a
+// transport error after the request was sent, or a 5xx. A 4xx is a definite
+// refusal and is not tagged.
+var errPurchaseAmbiguous = errors.New("purchase request outcome ambiguous")
+
 // IsSessionTimeout reports whether err looks like the "Session timed out"
 // 400 error from the Azure Reservations purchase endpoint. It matches the
 // error message produced by DoPurchaseTwoStep so callers can distinguish
@@ -463,7 +468,7 @@ func purchaseTwoStepGuarded(ctx context.Context, httpClient HTTPClient, calcURL 
 		}
 
 		if !purchaseIsRetryable(purchaseErr, attempt) {
-			return "", false, afterUncertainAttempt(attempt, purchaseErr)
+			return "", false, afterPurchaseFailure(attempt, idempotencyToken, purchaseErr)
 		}
 		log.Printf("reservation purchase retryable (attempt %d/%d), re-running calculatePrice in %s",
 			attempt, purchaseMaxAttempts, purchaseRetryDelay)
@@ -510,6 +515,17 @@ func afterUncertainAttempt(attempt int, err error) error {
 	}
 	return fmt.Errorf("%w: attempt %d/%d failed after an earlier purchase attempt that may have committed: %w",
 		common.ErrOutcomeUnknown, attempt, purchaseMaxAttempts, err)
+}
+
+// afterPurchaseFailure marks a failed purchase POST. Without an idempotency
+// token nothing can find an order that committed behind a lost answer, so an
+// ambiguous first-attempt failure is marked unknown too; with a token the
+// re-drive lookup protects it and the attempt-1 error stays unchanged.
+func afterPurchaseFailure(attempt int, idempotencyToken string, err error) error {
+	if attempt <= 1 && idempotencyToken == "" && errors.Is(err, errPurchaseAmbiguous) {
+		return fmt.Errorf("%w: reservation purchase may have committed; check the Azure portal before retrying: %w", common.ErrOutcomeUnknown, err)
+	}
+	return afterUncertainAttempt(attempt, err)
 }
 
 // doCalculatePrice calls the calculatePrice endpoint and returns the
@@ -848,7 +864,7 @@ func doPurchase(ctx context.Context, httpClient HTTPClient, purchaseURL string, 
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to purchase reservation: %w", err)
+		return fmt.Errorf("failed to purchase reservation: %w: %w", errPurchaseAmbiguous, err)
 	}
 	body, readErr := io.ReadAll(resp.Body)
 	resp.Body.Close() // #nosec G104 -- body fully drained by io.ReadAll before Close; transport close error does not affect correctness
@@ -868,6 +884,9 @@ func doPurchase(ctx context.Context, httpClient HTTPClient, purchaseURL string, 
 		// rather than abandoning the purchase on its first attempt.
 		return fmt.Errorf("reservation purchase failed with status %d (partial body: %q): %w: %w",
 			resp.StatusCode, string(body), errRetryabilityUnknown, readErr)
+	}
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return fmt.Errorf("reservation purchase failed with status %d: %s: %w", resp.StatusCode, string(body), errPurchaseAmbiguous)
 	}
 	return fmt.Errorf("reservation purchase failed with status %d: %s", resp.StatusCode, string(body))
 }

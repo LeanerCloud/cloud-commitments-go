@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/billingbenefits/armbillingbenefits"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/reservations/armreservations"
@@ -420,15 +421,17 @@ func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendati
 		return result, nil
 	}
 
-	poller, err := aliasClient.BeginCreate(ctx, aliasName, body, nil)
+	poller, err := beginCreate(ctx, aliasClient, aliasName, body, opts.IdempotencyToken)
 	if err != nil {
-		result.Error = fmt.Errorf("failed to begin savings plan purchase: %w", err)
+		result.Error = unknownUnlessToken(opts.IdempotencyToken, fmt.Errorf("failed to begin savings plan purchase: %w", err), definiteRejection(err))
 		return result, result.Error
 	}
 
+	// Any poll failure stays unknown, a terminal provisioning failure included:
+	// the order may still exist and is not told apart from a lost answer here.
 	resp, err := poller.PollUntilDone(ctx, nil)
 	if err != nil {
-		result.Error = fmt.Errorf("savings plan purchase failed: %w", err)
+		result.Error = unknownUnlessToken(opts.IdempotencyToken, fmt.Errorf("savings plan purchase failed: %w", err), false)
 		return result, result.Error
 	}
 
@@ -436,7 +439,7 @@ func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendati
 		result.CommitmentID = *resp.ID
 		result.Success = true
 	} else {
-		result.Error = fmt.Errorf("purchase response missing ID")
+		result.Error = unknownUnlessToken(opts.IdempotencyToken, fmt.Errorf("purchase response missing ID"), false)
 		return result, result.Error
 	}
 
@@ -469,6 +472,34 @@ func existingOrderID(ctx context.Context, aliasClient SavingsPlanOrderAliasAPI, 
 }
 
 func isSet(s *string) bool { return s != nil && *s != "" }
+
+// beginCreate sends the alias PUT. Without a token a resent PUT could hide a
+// lost first one behind a later definite answer (for example a 409 for the
+// alias the first PUT created), so it is a single attempt.
+func beginCreate(ctx context.Context, aliasClient SavingsPlanOrderAliasAPI, aliasName string, body armbillingbenefits.SavingsPlanOrderAliasModel, token string) (SavingsPlanOrderAliasPoller, error) {
+	if token == "" {
+		ctx = policy.WithRetryOptions(ctx, policy.RetryOptions{MaxRetries: -1})
+	}
+	return aliasClient.BeginCreate(ctx, aliasName, body, nil)
+}
+
+// definiteRejection reports whether err is an HTTP 4xx answer from Azure, which
+// refuses the request before it creates anything.
+func definiteRejection(err error) bool {
+	var respErr *azcore.ResponseError
+	return errors.As(err, &respErr) && respErr.StatusCode >= http.StatusBadRequest && respErr.StatusCode < http.StatusInternalServerError
+}
+
+// unknownUnlessToken marks err common.ErrOutcomeUnknown when the alias PUT may
+// have been accepted and no token makes the alias name stable: a new run could
+// not find the order and would buy again. With a token the alias lookup
+// protects a re-drive, so err is returned unchanged, as it is when definite.
+func unknownUnlessToken(token string, err error, definite bool) error {
+	if token != "" || definite {
+		return err
+	}
+	return fmt.Errorf("%w: the savings plan order may exist; check the Azure portal before retrying: %w", common.ErrOutcomeUnknown, err)
+}
 
 func isNotFound(err error) bool {
 	var respErr *azcore.ResponseError

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/billingbenefits/armbillingbenefits"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -864,4 +866,108 @@ func TestConvertSavingsPlan_CarriesCurrency(t *testing.T) {
 	got, err := convertSavingsPlan(sp, "sub")
 	require.NoError(t, err)
 	assert.Equal(t, "EUR", got.CostCurrency)
+}
+
+// TestPurchaseCommitment_OutcomeWithoutToken: with no idempotency token an
+// error after the order alias request may have been sent is marked unknown,
+// while a definite 4xx rejection of the create request is not.
+func TestPurchaseCommitment_OutcomeWithoutToken(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		mock    *mockOrderAliasClient
+		unknown bool
+	}{
+		{"create transport error", &mockOrderAliasClient{createErr: context.DeadlineExceeded}, true},
+		{"create 504", &mockOrderAliasClient{createErr: &azcore.ResponseError{StatusCode: http.StatusGatewayTimeout}}, true},
+		{"poll deadline", &mockOrderAliasClient{createPoller: &mockPoller{err: context.DeadlineExceeded}}, true},
+		{"poll 4xx", &mockOrderAliasClient{createPoller: &mockPoller{err: &azcore.ResponseError{StatusCode: http.StatusBadRequest}}}, true},
+		{"poll without id", &mockOrderAliasClient{createPoller: &mockPoller{}}, true},
+		{"poll canceled", &mockOrderAliasClient{createPoller: &mockPoller{err: context.Canceled}}, true},
+		{"create 400", &mockOrderAliasClient{createErr: &azcore.ResponseError{StatusCode: http.StatusBadRequest}}, false},
+		{"create 403", &mockOrderAliasClient{createErr: &azcore.ResponseError{StatusCode: http.StatusForbidden}}, false},
+		{"create 429", &mockOrderAliasClient{createErr: &azcore.ResponseError{StatusCode: http.StatusTooManyRequests}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := NewClient(nil, "sub", "eastus")
+			c.SetOrderAliasClient(tc.mock)
+			_, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{})
+			require.Error(t, err)
+			assert.Equal(t, tc.unknown, errors.Is(err, common.ErrOutcomeUnknown))
+		})
+	}
+}
+
+func TestPurchaseCommitment_TokenKeepsErrorUnmarked(t *testing.T) {
+	t.Parallel()
+	c := NewClient(nil, "sub", "eastus")
+	c.SetOrderAliasClient(&mockOrderAliasClient{createPoller: &mockPoller{err: context.DeadlineExceeded}})
+	_, err := c.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{IdempotencyToken: common.DeriveIdempotencyToken("exec-outcome", 0)})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "savings plan purchase failed", "must reach the poll, not fail on the token")
+	assert.False(t, errors.Is(err, common.ErrOutcomeUnknown))
+}
+
+type scriptedTransport struct {
+	script []int
+	puts   int
+}
+
+func (s *scriptedTransport) Do(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodPut {
+		return nil, errors.New("unexpected " + req.Method)
+	}
+	i := s.puts
+	s.puts++
+	if i >= len(s.script) {
+		return nil, errors.New("script exhausted")
+	}
+	if s.script[i] == 0 {
+		return nil, errors.New("connection reset")
+	}
+	return &http.Response{StatusCode: s.script[i], Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"X"}}`))}, nil
+}
+
+type fakeTokenCred struct{}
+
+func (fakeTokenCred) GetToken(context.Context, policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	return azcore.AccessToken{Token: "t", ExpiresOn: time.Now().Add(time.Hour)}, nil
+}
+
+// TestPurchaseCommitment_RealPipelineSingleSendWithoutToken drives the real SDK
+// client, whose default retries would resend a lost PUT and let a later 4xx
+// read as a definite rejection. Without a token the PUT is sent once and a lost
+// or 5xx answer is unknown; a 4xx on the only send stays definite.
+func TestPurchaseCommitment_RealPipelineSingleSendWithoutToken(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		script  []int
+		unknown bool
+	}{
+		{"lost then 429", []int{0, 429, 429, 429}, true},
+		{"lost then 400", []int{0, 400}, true},
+		{"lost then 409", []int{0, 409}, true},
+		{"504 then 409", []int{504, 409}, true},
+		{"single 400", []int{400, 409}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tr := &scriptedTransport{script: tc.script}
+			sdk, err := armbillingbenefits.NewSavingsPlanOrderAliasClient(fakeTokenCred{}, &arm.ClientOptions{ClientOptions: policy.ClientOptions{
+				Transport: tr,
+				Retry:     policy.RetryOptions{MaxRetries: 3, RetryDelay: time.Millisecond, MaxRetryDelay: time.Millisecond},
+			}})
+			require.NoError(t, err)
+			c := NewClient(nil, "sub", "eastus")
+			c.SetOrderAliasClient(&realOrderAliasClient{client: sdk})
+			_, err = c.PurchaseCommitment(context.Background(), makeRec("1yr"), common.PurchaseOptions{})
+			require.Error(t, err)
+			assert.Equal(t, tc.unknown, errors.Is(err, common.ErrOutcomeUnknown))
+			assert.Equal(t, 1, tr.puts, "tokenless create must be sent once")
+		})
+	}
 }

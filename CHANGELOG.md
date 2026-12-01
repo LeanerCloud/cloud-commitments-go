@@ -96,6 +96,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Removed (gcp `cloudstorage` and `memorystore` clients):** the unused exported test seams `StorageService`/`BucketIterator`/`BucketHandle`/`SetStorageService` and `RedisService`/`RedisIterator`/`CreateInstanceOperation`/`SetRedisService`. Purchases are a no-op, so nothing read them; callers that type-asserted the concrete clients must drop those calls. The gcp module no longer requires `cloud.google.com/go/storage` or `cloud.google.com/go/redis`. (#6)
 
+- **Azure purchases without an idempotency token report ambiguous failures as
+  outcome unknown.** A reservation purchase POST that fails with a transport
+  error (timeout, cancellation after send) or a 5xx on the first attempt, and a
+  savings plan order alias create that fails with anything but a 4xx rejection
+  (now sent once, with no SDK retry) or whose poll fails or returns no ID, now return an error matching `common.ErrOutcomeUnknown` where they
+  returned a plain error. Definite 4xx rejections stay plain, and so do all
+  errors when a token is set (a re-drive finds the order by token). Callers
+  must not treat such a row as failed and release its budget.
+
 ### Added
 
 - **`ladder.LadderPlan.ValidateRunCaps`:** checks an assembled plan against the per-run caps: the summed immediate purchase USD/hr must not exceed `max_hourly_commit_per_run`, and purchases plus reshapes must not exceed `max_actions_per_run` (holds are not counted). Pure, no caller yet; the per-run execution gate in #27 is the intended caller. (#27)
