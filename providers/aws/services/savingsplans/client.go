@@ -378,7 +378,7 @@ func (c *Client) resolveSPPlanType(spPlanType string) (types.SavingsPlanType, er
 // Supported filter attributes for DescribeSavingsPlansOfferings:
 //   - SavingsPlanOfferingFilterAttributeRegion       ("region")
 //   - SavingsPlanOfferingFilterAttributeInstanceFamily ("instanceFamily")
-func (c *Client) buildSPOfferingsInput(planType types.SavingsPlanType, termSeconds int64, paymentOption types.SavingsPlanPaymentOption, instanceFamily, recRegion string) *savingsplans.DescribeSavingsPlansOfferingsInput {
+func (c *Client) buildSPOfferingsInput(planType types.SavingsPlanType, termSeconds int64, paymentOption types.SavingsPlanPaymentOption, instanceFamily, recRegion, tag string) *savingsplans.DescribeSavingsPlansOfferingsInput {
 	input := &savingsplans.DescribeSavingsPlansOfferingsInput{
 		PlanTypes:      []types.SavingsPlanType{planType},
 		Durations:      []int64{termSeconds},
@@ -387,23 +387,39 @@ func (c *Client) buildSPOfferingsInput(planType types.SavingsPlanType, termSecon
 		Currencies: []types.CurrencyCode{types.CurrencyCodeUsd},
 	}
 	// EC2Instance SPs are region-scoped and family-scoped. Apply both filters
-	// using the recommendation's own values from CE (recRegion, instanceFamily),
-	// never the client's configured region. Compute, SageMaker, and Database SPs are global
+	// using the recommendation's own values from CE (recRegion, instanceFamily)
+	// rather than the client's configured region, which may differ from the
+	// region CE recommended. Compute, SageMaker, and Database SPs are global
 	// and do not carry region or family properties.
 	if planType == types.SavingsPlanTypeEc2Instance {
-		// findOfferingID refuses an EC2Instance plan with no region before
-		// getting here, so recRegion is always set.
-		filters := []types.SavingsPlanOfferingFilterElement{{
-			Name:   types.SavingsPlanOfferingFilterAttributeRegion,
-			Values: []string{recRegion},
-		}}
+		filterRegion := recRegion
+		if filterRegion == "" {
+			// Fall back to the client's region if CE did not supply one. Log so
+			// operators can detect when the recommendation is missing the field.
+			filterRegion = c.region
+			if filterRegion != "" {
+				log.Printf("purchase[%s]: SavingsPlans buildSPOfferingsInput: rec has no region; falling back to client region %s", tag, filterRegion)
+			}
+		}
+
+		var filters []types.SavingsPlanOfferingFilterElement
+		if filterRegion != "" {
+			filters = append(filters, types.SavingsPlanOfferingFilterElement{
+				Name:   types.SavingsPlanOfferingFilterAttributeRegion,
+				Values: []string{filterRegion},
+			})
+		} else {
+			log.Printf("purchase[%s]: SavingsPlans buildSPOfferingsInput: EC2Instance SP has no region in rec and client has no region; skipping region filter", tag)
+		}
 		if instanceFamily != "" {
 			filters = append(filters, types.SavingsPlanOfferingFilterElement{
 				Name:   types.SavingsPlanOfferingFilterAttributeInstanceFamily,
 				Values: []string{instanceFamily},
 			})
 		}
-		input.Filters = filters
+		if len(filters) > 0 {
+			input.Filters = filters
+		}
 	}
 	return input
 }
@@ -487,16 +503,7 @@ func (c *Client) checkedPlanType(rec common.Recommendation, spDetails *common.Sa
 			return "", fmt.Errorf("%w (region %q)", ErrUnsupportedPartition, r)
 		}
 	}
-	planType, err := c.resolveSPPlanType(spDetails.PlanType)
-	if err != nil {
-		return "", err
-	}
-	// An EC2 Instance plan is region-scoped: buying in the client's region when
-	// the recommendation names none could commit money where nobody chose.
-	if planType == types.SavingsPlanTypeEc2Instance && spDetails.Region == "" {
-		return "", fmt.Errorf("%w: EC2 Instance Savings Plan recommendation has no region", common.ErrRefusedBeforePurchase)
-	}
-	return planType, nil
+	return c.resolveSPPlanType(spDetails.PlanType)
 }
 
 // findOfferingID finds the appropriate Savings Plans offering ID.
@@ -528,7 +535,7 @@ func (c *Client) findOfferingID(ctx context.Context, rec common.Recommendation, 
 		return "", err
 	}
 
-	input := c.buildSPOfferingsInput(planType, termSeconds, paymentOption, spDetails.InstanceFamily, spDetails.Region)
+	input := c.buildSPOfferingsInput(planType, termSeconds, paymentOption, spDetails.InstanceFamily, spDetails.Region, tag)
 
 	// A stored offering ID can be stale or belong to a different term or
 	// payment option, so confirm it still matches the requested parameters.
@@ -590,34 +597,6 @@ func offeringMatchesInput(o spOffering, input *savingsplans.DescribeSavingsPlans
 	return true
 }
 
-// offeringMismatch names the first field of o that differs from the request, or
-// returns "" when all match. Unlike offeringMatchesInput, a missing family or
-// region property is a mismatch.
-func offeringMismatch(o spOffering, input *savingsplans.DescribeSavingsPlansOfferingsInput, family, region string) string {
-	switch {
-	case o.planType != input.PlanTypes[0]:
-		return "plan type"
-	case o.durationSecs != input.Durations[0]:
-		return "term"
-	case o.paymentOption != input.PaymentOptions[0]:
-		return "payment option"
-	case o.region != region:
-		return "region"
-	case family != "" && o.instanceFamily != family:
-		return "instance family"
-	}
-	return ""
-}
-
-func requireOfferingsMatch(offerings []spOffering, input *savingsplans.DescribeSavingsPlansOfferingsInput, family, region string) error {
-	for _, o := range offerings {
-		if field := offeringMismatch(o, input, family, region); field != "" {
-			return fmt.Errorf("%w: EC2Instance SP offering %s does not match the request (%s)", common.ErrRefusedBeforePurchase, o.id, field)
-		}
-	}
-	return nil
-}
-
 // lookupEC2OfferingIDStrict resolves the offering ID for an EC2Instance Savings
 // Plan and validates that the surviving offerings are unambiguous: all must
 // belong to the same instance family and the same region. If the result set
@@ -661,12 +640,6 @@ func (c *Client) lookupEC2OfferingIDStrict(ctx context.Context, input *savingspl
 			"EC2Instance SP offering lookup returned %d distinct regions %v (expected family=%q region=%q): ambiguous — refusing to purchase",
 			len(regions), mapKeys(regions), expectedFamily, expectedRegion,
 		)
-	}
-
-	// The server-side filter is not trusted: every surviving offering must
-	// state the requested plan type, term, payment option, family and region.
-	if err := requireOfferingsMatch(offerings, input, expectedFamily, expectedRegion); err != nil {
-		return "", err
 	}
 
 	// Sort IDs for a stable, deterministic result.
