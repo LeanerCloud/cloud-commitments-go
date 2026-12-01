@@ -462,6 +462,13 @@ type PurchaseResult struct {
 	// CommitmentID names the adopted commitment. See Cost for its value on
 	// adoption. False on a fresh purchase.
 	ExistingCommitment bool `json:"existing_commitment,omitempty"`
+
+	// IdempotencyTagMissing is true when the purchase succeeded but the
+	// post-purchase write of its idempotency-token tag failed (EC2, which has
+	// no client token). A re-drive with the same token cannot find this
+	// commitment and would buy again, so the caller must not repeat the call.
+	// Success stays true. False on every other path.
+	IdempotencyTagMissing bool `json:"idempotency_tag_missing,omitempty"`
 }
 
 // Source values for PurchaseOptions.Source. Kept lowercase so they can be used

@@ -224,6 +224,7 @@ func (c *Client) purchase(ctx context.Context, rec common.Recommendation, count 
 	// call so they cannot drift apart.
 	if err := c.tagReservedInstance(ctx, result.CommitmentID, rec, opts.Source, opts.IdempotencyToken); err != nil {
 		log.Printf("WARNING: failed to tag EC2 RI %s after purchase (commitment is bought; tag missing): %v", result.CommitmentID, err)
+		result.IdempotencyTagMissing = opts.IdempotencyToken != ""
 	}
 
 	return result, nil
