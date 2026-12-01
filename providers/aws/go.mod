@@ -3,7 +3,7 @@ module github.com/LeanerCloud/cloud-commitments-go/providers/aws
 go 1.26.11
 
 require (
-	github.com/LeanerCloud/cloud-commitments-go/pkg v0.0.0-20261114123204-cc29f588cb09
+	github.com/LeanerCloud/cloud-commitments-go/pkg v0.0.0-20261201015205-6abdc57cb4df
 	github.com/aws/aws-sdk-go-v2 v1.48.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.21
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.3
