@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -47,8 +48,12 @@ func TestComputeRecommendationsSDKPageBudget(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			regions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, "/compute/v1/projects/recommendation-project/regions", r.URL.Path)
 				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/skus") {
+					fmt.Fprint(w, `{}`) // empty catalog: pricing is not under test
+					return
+				}
+				assert.Equal(t, "/compute/v1/projects/recommendation-project/regions", r.URL.Path)
 				fmt.Fprint(w, `{"items":[{"name":"us-central1","status":"UP"}]}`)
 			}))
 			defer regions.Close()

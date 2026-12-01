@@ -19,7 +19,7 @@ func concreteCommitmentType(kind string) (computepb.Commitment_Type, error) {
 		return computepb.Commitment_UNDEFINED_TYPE, fmt.Errorf("unknown or non-concrete commitment type %q", kind)
 	}
 	if strings.HasPrefix(kind, "ACCELERATOR_OPTIMIZED") || strings.HasPrefix(kind, "GRAPHICS_OPTIMIZED") || strings.HasPrefix(kind, "STORAGE_OPTIMIZED") {
-		return computepb.Commitment_UNDEFINED_TYPE, fmt.Errorf("commitment type %q is unsupported by this VCPU+MEMORY client", kind)
+		return computepb.Commitment_UNDEFINED_TYPE, fmt.Errorf("%w: commitment type %q is unsupported by this VCPU+MEMORY client", errUnsupportedShape, kind)
 	}
 	return typed, nil
 }
@@ -58,7 +58,7 @@ func selectRootCommitment(content *recommenderpb.RecommendationContent) (*recomm
 		return nil, nil
 	}
 	if mutations != 1 {
-		return nil, fmt.Errorf("unsupported compound Commitment mutations")
+		return nil, fmt.Errorf("%w: compound Commitment mutations", errUnsupportedShape)
 	}
 	return root, nil
 }
@@ -68,9 +68,17 @@ func rootResourceAmount(resource *structpb.Value) (kind string, amount int64, er
 	if entry == nil {
 		return "", 0, fmt.Errorf("root Commitment resource must be an object")
 	}
-	kind = entry.Fields["type"].GetStringValue()
-	if kind != computepb.ResourceCommitment_VCPU.String() && kind != computepb.ResourceCommitment_MEMORY.String() {
-		return "", 0, fmt.Errorf("root Commitment resource %q is unsupported by this VCPU+MEMORY client", kind)
+	typeValue, isString := entry.Fields["type"].GetKind().(*structpb.Value_StringValue)
+	if !isString {
+		return "", 0, fmt.Errorf("root Commitment resource type must be a string")
+	}
+	kind = typeValue.StringValue
+	switch kind {
+	case computepb.ResourceCommitment_VCPU.String(), computepb.ResourceCommitment_MEMORY.String():
+	case computepb.ResourceCommitment_ACCELERATOR.String(), computepb.ResourceCommitment_LOCAL_SSD.String():
+		return kind, 0, fmt.Errorf("%w: root Commitment resource %q is unsupported by this VCPU+MEMORY client", errUnsupportedShape, kind)
+	default:
+		return "", 0, fmt.Errorf("unknown root Commitment resource type %q", kind)
 	}
 	if kind == computepb.ResourceCommitment_VCPU.String() {
 		count, parseErr := recommendationVCPUAmount(entry.Fields["amount"])
@@ -82,8 +90,15 @@ func rootResourceAmount(resource *structpb.Value) (kind string, amount int64, er
 
 func rootCommitmentResources(resources []*structpb.Value) (count int, memory int64, err error) {
 	seen := make(map[string]bool)
+	var unsupported error
 	for _, resource := range resources {
 		kind, amount, parseErr := rootResourceAmount(resource)
+		if errors.Is(parseErr, errUnsupportedShape) {
+			// Reported after the loop so a corrupt entry later in the list still
+			// aborts, whatever the order.
+			unsupported = parseErr
+			continue
+		}
 		if parseErr != nil {
 			return 0, 0, parseErr
 		}
@@ -97,8 +112,11 @@ func rootCommitmentResources(resources []*structpb.Value) (count int, memory int
 			memory = amount
 		}
 	}
+	if unsupported != nil {
+		return 0, 0, unsupported
+	}
 	if count == 0 || memory == 0 {
-		return 0, 0, fmt.Errorf("unsupported root Commitment shape: this client requires VCPU and MEMORY")
+		return 0, 0, fmt.Errorf("%w: root Commitment needs both VCPU and MEMORY", errUnsupportedShape)
 	}
 	return count, memory, nil
 }
@@ -158,6 +176,14 @@ func populateRecommendationResources(gcpRec *recommenderpb.Recommendation, rec *
 	rec.Count = count
 	return extractMemoryMBFromRecommendation(gcpRec, rec)
 }
+
+// errUnsupportedShape marks a recommendation naming a shape this VCPU+MEMORY
+// client recognizes but cannot buy (memory-only, ACCELERATOR or LOCAL_SSD
+// resources, accelerator, graphics or storage-optimized types, compound
+// mutations, no derivable commitment type). Unknown, empty or non-string
+// values are corrupt payloads and stay errors. The recommendation is
+// skipped and counted; it must not fail the region.
+var errUnsupportedShape = errors.New("unsupported recommendation shape")
 
 // errBadPlan (EXPERIMENTAL plan-term path, see resolveRecTerm) marks a recommendation whose commitment plan is malformed,
 // missing where required, or in conflict with the caller's term. The

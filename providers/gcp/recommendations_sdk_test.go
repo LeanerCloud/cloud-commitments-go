@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -42,13 +43,14 @@ func TestComputeRecommendationsThroughSDK(t *testing.T) {
 	const central = "projects/recommendation-project/locations/us-central1/recommenders/google.compute.commitment.UsageCommitmentRecommender"
 	const west = "projects/recommendation-project/locations/europe-west1/recommenders/google.compute.commitment.UsageCommitmentRecommender"
 	cases := []struct {
-		name       string
-		empty      bool
-		failure    map[string]bool
-		resources  []string
-		stringVCPU bool
-		rootType   string
-		invalid    bool
+		name        string
+		empty       bool
+		failure     map[string]bool
+		resources   []string
+		stringVCPU  bool
+		rootType    string
+		invalid     bool
+		unsupported bool
 	}{
 		{name: "regional recommendations and pagination"},
 		{name: "root M4", rootType: "MEMORY_OPTIMIZED_M4_6TB"},
@@ -69,7 +71,7 @@ func TestComputeRecommendationsThroughSDK(t *testing.T) {
 		{name: "legacy lowercase memory", resources: []string{"memory_mb", "VCPU"}},
 		{name: "unknown resource", resources: []string{"UNKNOWN", "VCPU", "MEMORY"}, invalid: true},
 		{name: "unknown after cpu", resources: []string{"VCPU", "MEMORY", "UNKNOWN"}, invalid: true},
-		{name: "missing cpu with overview", resources: []string{"ACCELERATOR", "MEMORY"}, invalid: true},
+		{name: "missing cpu with overview", resources: []string{"ACCELERATOR", "MEMORY"}, unsupported: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,6 +82,11 @@ func TestComputeRecommendationsThroughSDK(t *testing.T) {
 			regionsCalls := 0
 			regions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, http.MethodGet, r.Method)
+				if strings.HasSuffix(r.URL.Path, "/skus") {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, `{}`) // empty catalog: pricing is not under test
+					return
+				}
 				if r.URL.Path != "/compute/v1/projects/recommendation-project/regions" {
 					t.Errorf("unexpected HTTP path: %s", r.URL.Path)
 					http.NotFound(w, r)
@@ -157,7 +164,14 @@ func TestComputeRecommendationsThroughSDK(t *testing.T) {
 			adapter, err := NewProviderWithProject(ctx, "recommendation-project", options...).GetRecommendationsClient(ctx)
 			require.NoError(t, err)
 			recs, err := adapter.GetRecommendationsForService(ctx, common.ServiceCompute)
-			if len(tc.failure) == 2 || tc.invalid {
+			if tc.unsupported {
+				// An unsupported shape is a counted skip, not a region failure.
+				partial, ok := AsPartialResult(err)
+				require.True(t, ok)
+				assert.Empty(t, partial.FailedRegions())
+				assert.Equal(t, 3, partial.SkippedCount())
+				assert.Empty(t, recs)
+			} else if len(tc.failure) == 2 || tc.invalid {
 				require.Error(t, err)
 				if !tc.invalid {
 					assert.Equal(t, codes.PermissionDenied, status.Code(err))
@@ -180,14 +194,16 @@ func TestComputeRecommendationsThroughSDK(t *testing.T) {
 					assert.Equal(t, common.ProviderGCP, rec.Provider)
 					assert.Equal(t, common.ServiceCompute, rec.Service)
 					assert.Equal(t, "recommendation-project", rec.Account)
-					assert.Empty(t, rec.ResourceType)
 					if tc.rootType != "" {
+						assert.Empty(t, rec.ResourceType)
 						assert.Equal(t, 480, rec.Count)
 						assert.Equal(t, common.ComputeDetails{MemoryGB: 6144, GCPCommitmentType: tc.rootType}, rec.Details)
 					} else if tc.resources != nil {
+						assert.Equal(t, "n1-standard-4", rec.ResourceType)
 						assert.Equal(t, 4, rec.Count)
 						assert.Equal(t, common.ComputeDetails{MemoryGB: 6}, rec.Details)
 					} else {
+						assert.Equal(t, "n1-standard-4", rec.ResourceType)
 						assert.Zero(t, rec.Count)
 					}
 					if rec.EstimatedSavings == 30 {
@@ -233,16 +249,23 @@ func sdkResourceAmounts(kinds []string, stringVCPU bool, region string) *recomme
 			PathValue: &recommenderpb.Operation_Value{Value: amount},
 		})
 	}
+	group.Operations = append(group.Operations, sdkMachineTypeOperation())
 	return &recommenderpb.RecommendationContent{
 		OperationGroups: []*recommenderpb.OperationGroup{group},
 		Overview:        &structpb.Struct{Fields: map[string]*structpb.Value{"numericValue": structpb.NewNumberValue(999)}},
 	}
 }
 
+// sdkMachineTypeOperation names the machine type, so the recommendation has a derivable commitment type.
+func sdkMachineTypeOperation() *recommenderpb.Operation {
+	return &recommenderpb.Operation{Action: "add", Resource: "projects/recommendation-project/zones/us-central1-a/machineTypes/n1-standard-4"}
+}
+
 // A cost-only fixture verifies listing without inventing purchasable machine resources.
 func sdkCostRecommendation(savings int64, state recommenderpb.RecommendationStateInfo_State) *recommenderpb.Recommendation {
 	return &recommenderpb.Recommendation{
 		StateInfo: &recommenderpb.RecommendationStateInfo{State: state},
+		Content:   &recommenderpb.RecommendationContent{OperationGroups: []*recommenderpb.OperationGroup{{Operations: []*recommenderpb.Operation{sdkMachineTypeOperation()}}}},
 		PrimaryImpact: &recommenderpb.Impact{
 			Category: recommenderpb.Impact_COST,
 			Projection: &recommenderpb.Impact_CostProjection{CostProjection: &recommenderpb.CostProjection{

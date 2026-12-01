@@ -459,6 +459,21 @@ func (c *Client) GetRecommendations(ctx context.Context, p *common.Recommendatio
 // Structural payload errors are still returned and abort the batch.
 func (c *Client) convertOrSkipBadAmount(ctx context.Context, rec *recommenderpb.Recommendation, params common.RecommendationParams) (*common.Recommendation, error) {
 	converted, err := c.convertGCPRecommendation(ctx, rec, params)
+	if err == nil && converted != nil {
+		// With no derivable commitment type the recommendation can never be
+		// bought and fails the whole dedupe filter, so drop it here.
+		if _, typeErr := commitmentTypeForRecommendation(*converted); typeErr != nil {
+			err = fmt.Errorf("%w: %w", errUnsupportedShape, typeErr)
+		}
+	}
+	if errors.Is(err, errUnsupportedShape) {
+		// Coarse reason only: the recommendation name carries the project number.
+		// The cause holds only enum text and the machine type, so a skip count
+		// can be diagnosed from the log.
+		log.Printf("computeengine %s: skipped unsupported recommendation: %v", c.region, err)
+		recskip.Record(ctx, "computeengine "+c.region, errUnsupportedShape)
+		return nil, nil
+	}
 	if errors.Is(err, errBadAmount) || errors.Is(err, errBadPlan) {
 		recskip.Record(ctx, "computeengine "+c.region, fmt.Errorf("recommendation %q: %w", rec.GetName(), err))
 		return nil, nil
@@ -1174,7 +1189,7 @@ func vcpuCountFromOperationGroups(content *recommenderpb.RecommendationContent) 
 		}
 	}
 	if amounts && count == 0 {
-		return 0, fmt.Errorf("recommendation resource amounts contain no VCPU")
+		return 0, fmt.Errorf("%w: resource amounts contain no VCPU", errUnsupportedShape)
 	}
 	return count, nil
 }

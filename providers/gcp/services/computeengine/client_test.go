@@ -58,7 +58,16 @@ func TestRootCUDTypeValidationAndFallback(t *testing.T) {
 			client.SetRecommenderClient(&MockRecommenderClient{iterator: &MockRecommenderIterator{recommendations: []*recommenderpb.Recommendation{input}}})
 			service := &MockCommitmentsService{operation: &MockOperation{}}
 			client.SetCommitmentsService(service)
+			ctx, skips := recskip.WithLog(ctx)
 			recs, err := client.GetRecommendations(ctx, &common.RecommendationParams{})
+			named := value != nil && (value.GetStringValue() == "ACCELERATOR_OPTIMIZED" || value.GetStringValue() == "GRAPHICS_OPTIMIZED" || value.GetStringValue() == "STORAGE_OPTIMIZED_Z3")
+			if named {
+				require.NoError(t, err)
+				assert.Empty(t, recs)
+				assert.Len(t, skips.Entries(), 1)
+				assert.Empty(t, service.insertReqs)
+				return
+			}
 			if value != nil && value.GetStringValue() != "GENERAL_PURPOSE_N2" {
 				require.Error(t, err)
 				assert.Empty(t, service.insertReqs)
@@ -100,12 +109,15 @@ func TestRootCUDUnsupportedShapesAndAmounts(t *testing.T) {
 			case "entry":
 				list.Values[0] = structpb.NewNullValue()
 			case "missing VCPU":
+				skipRow = true
 				list.Values = list.Values[:1]
 			case "missing MEMORY":
+				skipRow = true
 				list.Values = list.Values[1:]
 			case "duplicate":
 				list.Values = append(list.Values, list.Values[0])
 			case "UNKNOWN", "ACCELERATOR", "LOCAL_SSD":
+				skipRow = name != "UNKNOWN"
 				list.Values[0].GetStructValue().Fields["type"] = structpb.NewStringValue(name)
 			default:
 				skipRow = true
@@ -117,9 +129,11 @@ func TestRootCUDUnsupportedShapesAndAmounts(t *testing.T) {
 			service := &MockCommitmentsService{operation: &MockOperation{}}
 			client.SetCommitmentsService(service)
 			client.SetRecommenderClient(&MockRecommenderClient{iterator: &MockRecommenderIterator{recommendations: []*recommenderpb.Recommendation{input}}})
+			ctx, skips := recskip.WithLog(ctx)
 			recs, err := client.GetRecommendations(ctx, &common.RecommendationParams{ExperimentalGCPPlanTerm: true})
 			if skipRow {
 				require.NoError(t, err)
+				assert.Len(t, skips.Entries(), 1)
 			} else {
 				require.Error(t, err)
 			}
@@ -151,9 +165,12 @@ func TestRootCUDCompoundMutations(t *testing.T) {
 						client.SetRecommenderClient(&MockRecommenderClient{iterator: &MockRecommenderIterator{recommendations: []*recommenderpb.Recommendation{input}}})
 						service := &MockCommitmentsService{operation: &MockOperation{}}
 						client.SetCommitmentsService(service)
+						ctx, skips := recskip.WithLog(ctx)
 						recs, err := client.GetRecommendations(ctx, &common.RecommendationParams{})
 						if resourceType == "compute.googleapis.com/Commitment" && action != "test" {
-							require.ErrorContains(t, err, "compound")
+							require.NoError(t, err)
+							assert.Empty(t, recs)
+							assert.Len(t, skips.Entries(), 1)
 							assert.Empty(t, service.insertReqs)
 							return
 						}
@@ -981,36 +998,10 @@ func TestComputeEngineClient_GetRecommendations_WithMock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	client, _ := NewClient("test-project", "us-central1")
+	client.SetBillingService(&MockBillingService{err: errors.New("catalog not under test")})
 
 	mockIterator := &MockRecommenderIterator{
-		recommendations: []*recommenderpb.Recommendation{
-			{
-				Name:      "recommendation-1",
-				StateInfo: &recommenderpb.RecommendationStateInfo{State: recommenderpb.RecommendationStateInfo_ACTIVE},
-				PrimaryImpact: &recommenderpb.Impact{
-					Category: recommenderpb.Impact_COST,
-					Projection: &recommenderpb.Impact_CostProjection{
-						CostProjection: &recommenderpb.CostProjection{
-							Duration: durationpb.New(savingsWindow),
-							Cost: &money.Money{
-								Units:        -100,
-								Nanos:        0,
-								CurrencyCode: "USD",
-							},
-						},
-					},
-				},
-				Content: &recommenderpb.RecommendationContent{
-					OperationGroups: []*recommenderpb.OperationGroup{
-						{
-							Operations: []*recommenderpb.Operation{
-								{Resource: "projects/test/machineTypes/n1-standard-1"},
-							},
-						},
-					},
-				},
-			},
-		},
+		recommendations: []*recommenderpb.Recommendation{supportedRecommendation("recommendation-1", "4", "6144")},
 	}
 
 	mockClient := &MockRecommenderClient{iterator: mockIterator}
@@ -1736,6 +1727,7 @@ func TestGetRecommendations_FiltersNonActiveStates(t *testing.T) {
 	recs := []*recommenderpb.Recommendation{
 		{
 			Name:      "active-rec",
+			Content:   &recommenderpb.RecommendationContent{OperationGroups: []*recommenderpb.OperationGroup{{Operations: []*recommenderpb.Operation{{Resource: "projects/test/zones/us-central1-a/machineTypes/n1-standard-4"}}}}},
 			StateInfo: &recommenderpb.RecommendationStateInfo{State: stateActive},
 			PrimaryImpact: &recommenderpb.Impact{
 				Category: recommenderpb.Impact_COST,
@@ -1788,6 +1780,7 @@ func TestGetRecommendations_ActiveRecIncluded(t *testing.T) {
 		recommendations: []*recommenderpb.Recommendation{
 			{
 				Name:      "active-only",
+				Content:   &recommenderpb.RecommendationContent{OperationGroups: []*recommenderpb.OperationGroup{{Operations: []*recommenderpb.Operation{{Resource: "projects/test/zones/us-central1-a/machineTypes/n1-standard-4"}}}}},
 				StateInfo: &recommenderpb.RecommendationStateInfo{State: recommenderpb.RecommendationStateInfo_ACTIVE},
 				PrimaryImpact: &recommenderpb.Impact{
 					Category: recommenderpb.Impact_COST,
@@ -2279,6 +2272,10 @@ func badAmountRecommendation(name, vcpu, memory string) *recommenderpb.Recommend
 	ops := rec.Content.OperationGroups[0].Operations
 	ops[0].PathValue = &recommenderpb.Operation_Value{Value: structpb.NewStringValue(vcpu)}
 	ops[1].PathValue = &recommenderpb.Operation_Value{Value: structpb.NewStringValue(memory)}
+	rec.Content.OperationGroups[0].Operations = append(ops, &recommenderpb.Operation{
+		Action:   "add",
+		Resource: "projects/test/zones/us-central1-a/machineTypes/n1-standard-4",
+	})
 	return rec
 }
 
@@ -2295,6 +2292,7 @@ func TestGetRecommendations_SkipsBadAmountRowKeepsOthers(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			client, _ := NewClient("test-project", "us-central1")
+			client.SetBillingService(&MockBillingService{err: errors.New("catalog not under test")})
 			client.SetRecommenderClient(&MockRecommenderClient{iterator: &MockRecommenderIterator{
 				recommendations: []*recommenderpb.Recommendation{
 					badAmountRecommendation("good-before", "4", "6144"),
@@ -2322,15 +2320,13 @@ func TestGetRecommendations_StructuralErrorsStillAbort(t *testing.T) {
 		"unknown resource type": func(r *recommenderpb.Recommendation) {
 			r.Content.OperationGroups[0].Operations[1].PathFilters["/resources/1/type"] = structpb.NewStringValue("BOGUS")
 		},
-		"missing vcpu": func(r *recommenderpb.Recommendation) {
-			r.Content.OperationGroups[0].Operations = r.Content.OperationGroups[0].Operations[1:]
-		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			client, _ := NewClient("test-project", "us-central1")
+			client.SetBillingService(&MockBillingService{err: errors.New("catalog not under test")})
 			bad := badAmountRecommendation("bad", "4", "6144")
 			mutate(bad)
 			client.SetRecommenderClient(&MockRecommenderClient{iterator: &MockRecommenderIterator{
@@ -2506,6 +2502,7 @@ func TestGetRecommendations_RecordsSkippedRecommendations(t *testing.T) {
 	eur := badAmountRecommendation("non-usd", "4", "6144")
 	eur.PrimaryImpact.GetCostProjection().Cost.CurrencyCode = "EUR"
 	client, _ := NewClient("test-project", "us-central1")
+	client.SetBillingService(&MockBillingService{err: errors.New("catalog not under test")})
 	client.SetRecommenderClient(&MockRecommenderClient{iterator: &MockRecommenderIterator{
 		recommendations: []*recommenderpb.Recommendation{
 			badAmountRecommendation("good", "4", "6144"),

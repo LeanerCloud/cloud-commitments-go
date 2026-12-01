@@ -276,6 +276,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **`gcp` Compute Engine:** a recommendation naming a shape this client cannot
+  buy (memory-only, a root Commitment without both VCPU and MEMORY, an
+  ACCELERATOR or LOCAL_SSD root resource, accelerator, graphics or
+  storage-optimized commitment types, compound Commitment mutations, or neither
+  a machine type nor a commitment type) is now skipped and counted, where it
+  used to fail the whole region. Unknown, empty or non-string types still fail
+  the region. `GetRecommendations` returns the supported recommendations with a
+  partial result whose `SkippedCount()` includes it; the skip reason is the
+  fixed text `unsupported recommendation shape` and carries no project or
+  recommendation name (the cause is logged). A recommendation with no
+  derivable commitment type is no longer returned. This includes a VCPU+MEMORY
+  root with no type key and no machine type; if live payloads name only
+  `.../commitments/<name>`, every GCP Compute recommendation would be skipped
+  (payload shape unverified). A result with skips and no failed regions is a
+  partial error: consumers that treat it as fatal (the MCP search tool does)
+  must tolerate it before bumping to this version.
+
 - **BREAKING `azure`:** Azure Redis recommendations now come only from managedredis and are labelled `memorydb` (`ServiceMemoryDB`), both from Consumption and from Advisor rows. The cache client's `GetRecommendations` returns none, so `GetRecommendationsForService(ServiceCache)` is empty for Azure, and consumers that stored Azure Redis plans or settings under `cache` must also match `memorydb`. Azure Redis recommendations keep `CacheDetails` `Engine` and `NodeType` but no longer report `Shards` (0, unknown) (#692).
 - **`azure`:** the cache service no longer purchases Azure Redis reservations;
   managedredis (`ServiceMemoryDB`) is the only service that buys `RedisCache`,
