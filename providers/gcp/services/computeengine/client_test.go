@@ -190,6 +190,7 @@ func TestRootCUDCompoundMutations(t *testing.T) {
 type MockCommitmentsService struct {
 	listErr       error
 	insertErr     error
+	insertErrs    []error                                  // consumed one per Insert call before insertErr applies
 	lastInsertReq *computepb.InsertRegionCommitmentRequest // captured for assertions
 	operation     *MockOperation
 	insertReqs    []*computepb.InsertRegionCommitmentRequest // every Insert call (re-drive assertions)
@@ -207,6 +208,14 @@ func (m *MockCommitmentsService) List(ctx context.Context, req *computepb.ListRe
 func (m *MockCommitmentsService) Insert(ctx context.Context, req *computepb.InsertRegionCommitmentRequest) (CommitmentsOperation, error) {
 	m.lastInsertReq = req
 	m.insertReqs = append(m.insertReqs, req)
+	if len(m.insertErrs) > 0 {
+		err := m.insertErrs[0]
+		m.insertErrs = m.insertErrs[1:]
+		if err != nil {
+			return nil, err
+		}
+		return m.operation, nil
+	}
 	if m.insertErr != nil {
 		return nil, m.insertErr
 	}
@@ -2556,6 +2565,77 @@ func TestIsResourceExhaustedClassifiesTypedErrorsOnly(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, isResourceExhausted(tt.err))
+		})
+	}
+}
+
+func rateLimit403(reason string) error {
+	return &googleapi.Error{Code: 403, Errors: []googleapi.ErrorItem{{Reason: reason}}}
+}
+
+func TestIsRateLimitedClassifiesThrottlesOnly(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"403 rateLimitExceeded", rateLimit403("rateLimitExceeded"), true},
+		{"403 userRateLimitExceeded wrapped", fmt.Errorf("x: %w", rateLimit403("userRateLimitExceeded")), true},
+		{"429", &googleapi.Error{Code: 429}, true},
+		{"grpc ResourceExhausted", status.Error(codes.ResourceExhausted, "q"), true},
+		{"403 forbidden", rateLimit403("forbidden"), false},
+		{"403 quotaExceeded", rateLimit403("quotaExceeded"), false},
+		{"403 no reason", &googleapi.Error{Code: 403}, false},
+		{"500 with rate reason", &googleapi.Error{Code: 500, Errors: []googleapi.ErrorItem{{Reason: "rateLimitExceeded"}}}, false},
+		{"nil", nil, false},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, IsRateLimited(tt.err), tt.name)
+	}
+}
+
+// A rate-limit 403 is retried on purchase only when a token makes the Insert
+// carry a RequestId; without one a re-send could create a second commitment.
+func TestPurchaseCommitment_RateLimit403Retry(t *testing.T) {
+	t.Parallel()
+	rec := common.Recommendation{
+		ResourceType: "n1-standard-1", Term: "1yr", Count: 5,
+		Details: common.ComputeDetails{MemoryGB: 20.0},
+	}
+	tests := []struct {
+		name      string
+		token     string
+		err       error
+		wantCalls int
+		wantOK    bool
+	}{
+		{"token retries rateLimitExceeded", common.DeriveIdempotencyToken("exec-t19", 0), rateLimit403("rateLimitExceeded"), 2, true},
+		{"429 retried without a token", "", &googleapi.Error{Code: 429}, 2, true},
+		{"no token does not retry 403", "", rateLimit403("rateLimitExceeded"), 1, false},
+		{"token does not retry forbidden", common.DeriveIdempotencyToken("exec-t19", 0), rateLimit403("forbidden"), 1, false},
+		{"token does not retry quotaExceeded", common.DeriveIdempotencyToken("exec-t19", 0), rateLimit403("quotaExceeded"), 1, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client, _ := NewClient("test-project", "us-central1")
+			svc := &MockCommitmentsService{operation: &MockOperation{}, insertErrs: []error{tt.err}}
+			if !tt.wantOK {
+				svc.insertErr = tt.err
+			}
+			client.SetCommitmentsService(svc)
+			res, err := client.PurchaseCommitment(context.Background(), rec,
+				common.PurchaseOptions{Source: common.PurchaseSourceWeb, IdempotencyToken: tt.token})
+			assert.Len(t, svc.insertReqs, tt.wantCalls)
+			assert.Equal(t, tt.wantOK, res.Success)
+			if tt.wantOK {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			var gerr *googleapi.Error
+			assert.ErrorAs(t, err, &gerr)
 		})
 	}
 }

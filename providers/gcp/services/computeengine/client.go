@@ -618,6 +618,43 @@ func isResourceExhausted(err error) bool {
 	return false
 }
 
+// isRateLimit403 reports whether err is a Compute 403 whose reason is a
+// request-rate throttle. quotaExceeded is deliberately excluded: it can mean a
+// quota that waiting will not refill, and permission 403s must never retry.
+func isRateLimit403(err error) bool {
+	var gapiErr *googleapi.Error
+	if !errors.As(err, &gapiErr) || gapiErr.Code != 403 {
+		return false
+	}
+	for _, e := range gapiErr.Errors {
+		if e.Reason == "rateLimitExceeded" || e.Reason == "userRateLimitExceeded" {
+			return true
+		}
+	}
+	return false
+}
+
+// IsRateLimited reports whether err is a throttle worth retrying after a
+// backoff: HTTP 429, gRPC RESOURCE_EXHAUSTED, or a Compute 403 with a
+// rate-limit reason.
+func IsRateLimited(err error) bool {
+	return isResourceExhausted(err) || isRateLimit403(err)
+}
+
+// purchaseRetry is a var so tests can shorten the waits.
+var purchaseRetry = retry.Config{
+	MaxAttempts: 4,
+	BaseDelay:   time.Second,
+	MaxDelay:    4 * time.Second,
+}
+
+// retryableInsertError reports whether a failed Insert may be re-sent. A
+// rate-limit 403 is rejected before any commitment exists, but it is retried
+// only when RequestId makes a re-send a server-side no-op.
+func retryableInsertError(req *computepb.InsertRegionCommitmentRequest, err error) bool {
+	return isResourceExhausted(err) || (req.RequestId != nil && isRateLimit403(err))
+}
+
 // errExistingCommitmentMismatch reports that a commitment already holds the
 // idempotent name but differs from the requested purchase.
 var errExistingCommitmentMismatch = errors.New("existing GCP commitment does not match the requested purchase")
@@ -735,15 +772,10 @@ func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendati
 	// loop produced (max 4 attempts = original + 3 retries). Non-retryable
 	// SDK errors are wrapped with retry.ErrPermanent so the helper short-
 	// circuits without consuming the retry budget.
-	cfg := retry.Config{
-		MaxAttempts: 4,
-		BaseDelay:   time.Second,
-		MaxDelay:    4 * time.Second,
-	}
-	doErr := retry.Do(ctx, cfg, func(perAttemptCtx context.Context, _ int) error {
+	doErr := retry.Do(ctx, purchaseRetry, func(perAttemptCtx context.Context, _ int) error {
 		op, err := svc.Insert(perAttemptCtx, insertReq)
 		if err != nil {
-			if isResourceExhausted(err) {
+			if retryableInsertError(insertReq, err) {
 				return fmt.Errorf("failed to create commitment: %w", err) // retryable
 			}
 			return fmt.Errorf("%w: failed to create commitment: %w", retry.ErrPermanent, err)
