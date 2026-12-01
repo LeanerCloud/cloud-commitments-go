@@ -29,6 +29,17 @@ func PurchaseCount(n int) (int32, error) {
 	return int32(n), nil
 }
 
+// RequireClientRegion refuses a recommendation for another region than the
+// client's: lookup and purchase run in the client's region, so a mismatch would
+// buy there instead. An empty recRegion means "the client's region" and passes.
+// The error wraps common.ErrRefusedBeforePurchase. Call it before any AWS call.
+func RequireClientRegion(recRegion, clientRegion string) error {
+	if recRegion == "" || recRegion == clientRegion {
+		return nil
+	}
+	return fmt.Errorf("%w: recommendation region %q differs from the client region %q", common.ErrRefusedBeforePurchase, recRegion, clientRegion)
+}
+
 // Charge is one recurring charge of an offering.
 type Charge struct {
 	Frequency string

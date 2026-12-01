@@ -59,7 +59,7 @@ func guardRec() common.Recommendation {
 }
 
 func buy(m *MockRedshiftClient, rec common.Recommendation) (common.PurchaseResult, error) {
-	return (&Client{client: m, region: "us-east-1"}).PurchaseCommitment(context.Background(), rec, common.PurchaseOptions{})
+	return (&Client{client: m, region: "eu-west-1"}).PurchaseCommitment(context.Background(), rec, common.PurchaseOptions{})
 }
 
 func notBought(t *testing.T, m *MockRedshiftClient) {
@@ -150,7 +150,7 @@ func TestPurchaseCommitment_ExistingNodeWinsOverRepricedOffering(t *testing.T) {
 	expectNodePages(m, []types.ReservedNode{
 		dnode("rn-existing", "active", dedupeReqAt.Add(time.Minute), func(n *types.ReservedNode) { n.NodeCount = aws.Int32(2) }),
 	})
-	res, err := (&Client{client: m, region: "us-east-1"}).PurchaseCommitment(context.Background(), guardRec(), dedupeOpts())
+	res, err := (&Client{client: m, region: "eu-west-1"}).PurchaseCommitment(context.Background(), guardRec(), dedupeOpts())
 	require.NoError(t, err)
 	assert.True(t, res.Success)
 	assert.True(t, res.ExistingCommitment)

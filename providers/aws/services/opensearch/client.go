@@ -157,14 +157,14 @@ func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendati
 		Timestamp:      time.Now(),
 	}
 
-	// Validate the instance count at the boundary, before any lookups or the
+	// Validate the region and instance count at the boundary, before any lookups or the
 	// idempotency short-circuit. Previously this ran after idempotencyGuard, so
 	// a re-drive carrying an invalid count (negative / int32-overflow) against
 	// an already-existing reservation would short-circuit to Success and never
 	// surface the bad input. Fail loud up front instead.
-	instanceCount, countErr := offeringprice.PurchaseCount(rec.Count)
+	instanceCount, countErr := c.validatePurchase(rec)
 	if countErr != nil {
-		result.Error = fmt.Errorf("%w: %w", common.ErrRefusedBeforePurchase, countErr)
+		result.Error = countErr
 		return result, result.Error
 	}
 
@@ -597,4 +597,17 @@ func (c *Client) GetOfferingDetails(ctx context.Context, rec common.Recommendati
 	}
 
 	return details, nil
+}
+
+// validatePurchase refuses, before any AWS call, a recommendation for another
+// region than the client's or with a count outside the AWS int32 range.
+func (c *Client) validatePurchase(rec common.Recommendation) (int32, error) {
+	if err := offeringprice.RequireClientRegion(rec.Region, c.region); err != nil {
+		return 0, err
+	}
+	n, err := offeringprice.PurchaseCount(rec.Count)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", common.ErrRefusedBeforePurchase, err)
+	}
+	return n, nil
 }

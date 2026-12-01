@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/LeanerCloud/cloud-commitments-go/pkg/common"
 	"github.com/LeanerCloud/cloud-commitments-go/providers/aws/internal/purchasecfg"
 )
 
@@ -98,5 +99,26 @@ func TestPurchaseCount(t *testing.T) {
 	for _, n := range []int{math.MaxInt32 + 1, 1 << 40, 0, -1} {
 		_, err := PurchaseCount(n)
 		require.ErrorIs(t, err, ErrPurchaseCountOutOfRange, "count %d", n)
+	}
+}
+
+func TestRequireClientRegion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rec, client string
+		refused     bool
+	}{
+		{"us-east-1", "us-east-1", false},
+		{"", "us-east-1", false},
+		{"eu-west-1", "us-east-1", true},
+		{"us-east-1", "", true},
+		{"US-EAST-1", "us-east-1", true},
+	} {
+		err := RequireClientRegion(tc.rec, tc.client)
+		if tc.refused {
+			require.ErrorIs(t, err, common.ErrRefusedBeforePurchase, "rec %q client %q", tc.rec, tc.client)
+		} else {
+			require.NoError(t, err, "rec %q client %q", tc.rec, tc.client)
+		}
 	}
 }

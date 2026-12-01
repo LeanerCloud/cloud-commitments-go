@@ -139,11 +139,11 @@ func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendati
 		Timestamp:      time.Now(),
 	}
 
-	// Refuse before any lookup or idempotency short-circuit so a bad count
+	// Refuse before any lookup or idempotency short-circuit so a bad region or count
 	// never reaches AWS and a re-drive cannot mask it.
-	count, countErr := offeringprice.PurchaseCount(rec.Count)
+	count, countErr := c.validatePurchase(rec)
 	if countErr != nil {
-		result.Error = fmt.Errorf("%w: %w", common.ErrRefusedBeforePurchase, countErr)
+		result.Error = countErr
 		return result, result.Error
 	}
 
@@ -544,4 +544,17 @@ func ownedNodeState(raw *string) (common.CommitmentState, bool) {
 		state := common.CommitmentState(aws.ToString(raw))
 		return state, reservationstate.IsOwned(state)
 	}
+}
+
+// validatePurchase refuses, before any AWS call, a recommendation for another
+// region than the client's or with a count outside the AWS int32 range.
+func (c *Client) validatePurchase(rec common.Recommendation) (int32, error) {
+	if err := offeringprice.RequireClientRegion(rec.Region, c.region); err != nil {
+		return 0, err
+	}
+	n, err := offeringprice.PurchaseCount(rec.Count)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", common.ErrRefusedBeforePurchase, err)
+	}
+	return n, nil
 }

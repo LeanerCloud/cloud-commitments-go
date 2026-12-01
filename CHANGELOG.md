@@ -7,6 +7,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Notices
 
+- **AWS RI purchases now refuse a recommendation for another region than the
+  client's.** EC2, RDS, ElastiCache, OpenSearch, MemoryDB and Redshift
+  `PurchaseCommitment` return `ErrRefusedBeforePurchase`, before any AWS call,
+  when `Recommendation.Region` is non-empty and differs from the region the
+  client was built for (before, the purchase silently ran in the client's
+  region). An empty `Region` is still accepted and means the client's region.
+  The refusal runs before the idempotency lookup, so a re-drive with a
+  mismatched region is refused rather than adopted. Consumer check: the
+  platform (`internal/purchase`), the MCP tools and the CLI all build the
+  purchase client from the same region they put in the recommendation (the CLI
+  from `rec.Region`; the queried region is only a Cost Explorer filter), so none
+  is affected. Any caller that reuses one client for recommendations of several
+  regions must build one client per region.
+
 - **AWS Savings Plan recommendations no longer trigger Cost Explorer coverage calls.**
   Since the Savings Plan identity change (`ResourceType` such as `Compute` or
   `EC2Instance:<family>` and `Region` now filled in), `AttachDailyUsageHistory`

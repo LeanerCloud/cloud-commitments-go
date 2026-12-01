@@ -133,6 +133,9 @@ func (c *Client) GetExistingCommitments(ctx context.Context) ([]common.Commitmen
 
 // PurchaseCommitment purchases an RDS Reserved Instance.
 func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendation, opts common.PurchaseOptions) (common.PurchaseResult, error) {
+	if err := offeringprice.RequireClientRegion(rec.Region, c.region); err != nil {
+		return common.PurchaseResult{Recommendation: rec, Timestamp: time.Now(), Error: err}, err
+	}
 	// Refuse before any lookup or idempotency short-circuit so a bad count
 	// never reaches AWS and a re-drive cannot mask it.
 	count, err := offeringprice.PurchaseCount(rec.Count)
