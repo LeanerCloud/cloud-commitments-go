@@ -263,13 +263,14 @@ func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendati
 	// creating a second one, so re-driving a stranded execution can never
 	// double-purchase. The token is deterministic across re-drives (derived from
 	// execution_id + rec index). Left unset for the CLI path, which carries no
-	// owning execution and keeps its prior non-idempotent behavior.
+	// owning execution: it sends once and reports a lost response as unknown.
 	if opts.IdempotencyToken != "" {
 		input.ClientToken = aws.String(opts.IdempotencyToken)
 	}
 
-	response, err := c.client.CreateSavingsPlan(ctx, input)
+	response, err := c.client.CreateSavingsPlan(ctx, input, purchasecfg.SingleAttemptIf(opts.IdempotencyToken, func(o *savingsplans.Options) { o.RetryMaxAttempts = 1 })...)
 	if err != nil {
+		err = purchasecfg.ClassifyUnlessToken(opts.IdempotencyToken, err)
 		result.Error = fmt.Errorf("failed to purchase Savings Plan: %w", err)
 		return result, result.Error
 	}
@@ -278,7 +279,7 @@ func (c *Client) PurchaseCommitment(ctx context.Context, rec common.Recommendati
 		result.Success = true
 		result.CommitmentID = *response.SavingsPlanId
 	} else {
-		result.Error = fmt.Errorf("purchase response was empty")
+		result.Error = purchasecfg.UnknownUnlessToken(opts.IdempotencyToken, fmt.Errorf("purchase response was empty"))
 		return result, result.Error
 	}
 

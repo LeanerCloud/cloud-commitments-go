@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/LeanerCloud/cloud-commitments-go/pkg/common"
+	"github.com/LeanerCloud/cloud-commitments-go/providers/aws/internal/purchasecfg/purchasetest"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/savingsplans"
 	"github.com/aws/aws-sdk-go-v2/service/savingsplans/types"
@@ -1694,4 +1695,46 @@ func TestClient_NonCNPartitionsStillQuote(t *testing.T) {
 			mockSP.AssertExpectations(t)
 		})
 	}
+}
+
+// optRecordingSP records the RetryMaxAttempts the per-operation options set.
+type optRecordingSP struct {
+	*MockSavingsPlansClient
+	attempts int
+}
+
+func (r *optRecordingSP) CreateSavingsPlan(ctx context.Context, p *savingsplans.CreateSavingsPlanInput, optFns ...func(*savingsplans.Options)) (*savingsplans.CreateSavingsPlanOutput, error) {
+	var o savingsplans.Options
+	for _, f := range optFns {
+		f(&o)
+	}
+	r.attempts = o.RetryMaxAttempts
+	return r.MockSavingsPlansClient.CreateSavingsPlan(ctx, p, optFns...)
+}
+
+func TestPurchaseCommitment_EmptyToken(t *testing.T) {
+	t.Parallel()
+	call := func(t *testing.T, token string, apiErr error, emptyResp bool) (int, common.PurchaseResult, error) {
+		m := &MockSavingsPlansClient{}
+		rec := common.Recommendation{
+			Service:       common.ServiceSavingsPlansAll,
+			ResourceType:  "Compute",
+			Count:         1,
+			PaymentOption: "all-upfront",
+			Term:          "1yr",
+			Details:       &common.SavingsPlanDetails{PlanType: "Compute", HourlyCommitment: 10.0},
+		}
+		m.On("DescribeSavingsPlansOfferings", mock.Anything, mock.Anything).
+			Return(&savingsplans.DescribeSavingsPlansOfferingsOutput{
+				SearchResults: []types.SavingsPlanOffering{{OfferingId: aws.String("offering-123")}},
+			}, nil)
+		m.On("DescribeSavingsPlans", mock.Anything, mock.Anything).Return(&savingsplans.DescribeSavingsPlansOutput{}, nil)
+		out := purchasetest.Pick(&savingsplans.CreateSavingsPlanOutput{SavingsPlanId: aws.String("sp-1")},
+			&savingsplans.CreateSavingsPlanOutput{}, apiErr, emptyResp)
+		m.On("CreateSavingsPlan", mock.Anything, mock.Anything).Return(out, apiErr)
+		rec2 := &optRecordingSP{MockSavingsPlansClient: m}
+		res, err := (&Client{client: rec2, region: "us-east-1"}).PurchaseCommitment(context.Background(), rec, common.PurchaseOptions{IdempotencyToken: token})
+		return rec2.attempts, res, err
+	}
+	purchasetest.RunEmptyToken(t, call, &types.ValidationException{})
 }
