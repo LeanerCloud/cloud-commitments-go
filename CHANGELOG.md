@@ -7,6 +7,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Notices
 
+- **AWS Savings Plans recommendations and held plans now share a dedupe identity.**
+  `recfilter.DuplicateChecker` now filters a Savings Plan bought within the
+  lookback window instead of passing it. To make that match, these identity
+  fields changed: a Savings Plans recommendation's `ResourceType` is now
+  populated (`Compute`, `SageMaker`, `Database`, or `EC2Instance:<family>`, for
+  example `EC2Instance:m5`) and its `Region` is set for EC2 Instance plans; a
+  held plan's `ResourceType` has the same form, and a held Compute, SageMaker or
+  Database plan now has an empty `Region` (these plans are account-wide).
+  Consumers that key on or persist these fields (stored recommendation IDs,
+  upsert keys, purchase suppressions) must migrate existing Savings Plans rows
+  on upgrade, or old rows and suppressions stop matching. A recommendation
+  whose `ResourceType` is blank (for example one loaded from an older CSV) does
+  not match a held plan and is not filtered. One held plan filters one
+  recommendation per type, region (EC2 Instance), term and payment variant,
+  whatever its size, for the whole lookback window (24 hours by default).
+
 - **GCP `GetRecommendations` reports failed regions as a partial result.**
   When some regions fail and others succeed, it returns the successful
   recommendations together with a partial error where it returned a nil error.

@@ -182,6 +182,27 @@ func (c *Client) GetExistingCommitments(ctx context.Context) ([]common.Commitmen
 	return commitments, nil
 }
 
+// spRegion returns the plan's region for EC2 Instance plans only. Compute,
+// SageMaker and Database plans apply account-wide, and the recommendation side
+// carries no region for them, so a region here would keep the duplicate check
+// from ever matching.
+func spRegion(sp types.SavingsPlan) string {
+	if sp.SavingsPlanType != types.SavingsPlanTypeEc2Instance {
+		return ""
+	}
+	return aws.ToString(sp.Region)
+}
+
+// spResourceType is the plan type, with the instance family appended for EC2
+// Instance plans, as the duplicate check keys on it. Mirrors the recommendation
+// parser (recommendations.spResourceType).
+func spResourceType(sp types.SavingsPlan) string {
+	if family := aws.ToString(sp.Ec2InstanceFamily); family != "" {
+		return string(sp.SavingsPlanType) + ":" + family
+	}
+	return string(sp.SavingsPlanType)
+}
+
 // toCommitment converts a single DescribeSavingsPlans entry into a
 // common.Commitment, returning ok=false for entries that should be skipped
 // (missing ID, or a plan type that does not match this client's scope). It is
@@ -202,8 +223,8 @@ func (c *Client) toCommitment(sp types.SavingsPlan, service common.ServiceType) 
 		CommitmentID:   *sp.SavingsPlanId,
 		CommitmentType: common.CommitmentSavingsPlan,
 		Service:        service,
-		Region:         aws.ToString(sp.Region),
-		ResourceType:   string(sp.SavingsPlanType),
+		Region:         spRegion(sp),
+		ResourceType:   spResourceType(sp),
 		Count:          1, // Savings Plans don't have a count
 		State:          common.CommitmentState(sp.State),
 	}

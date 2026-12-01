@@ -269,12 +269,16 @@ func (c *Client) parseSavingsPlanDetail(
 	}
 
 	return &common.Recommendation{
-		Provider:               common.ProviderAWS,
-		Service:                serviceSlugForPlanType(planType),
-		PaymentOption:          common.PaymentOption(params.PaymentOption),
-		Term:                   common.Term(params.Term),
-		CommitmentType:         common.CommitmentSavingsPlan,
-		Count:                  1,
+		Provider:       common.ProviderAWS,
+		Service:        serviceSlugForPlanType(planType),
+		PaymentOption:  common.PaymentOption(params.PaymentOption),
+		Term:           common.Term(params.Term),
+		CommitmentType: common.CommitmentSavingsPlan,
+		Count:          1,
+		// ResourceType and Region are the duplicate-check identity; they must match
+		// what savingsplans.Client.toCommitment stamps on a held plan.
+		ResourceType:           spResourceType(planTypeStr, ec2Fields.instanceFamily),
+		Region:                 ec2Fields.region,
 		EstimatedSavings:       monthlySavings,
 		SavingsPercentage:      savingsPercent,
 		CommitmentCost:         upfrontCost,
@@ -293,6 +297,16 @@ func (c *Client) parseSavingsPlanDetail(
 			OfferingID:       ec2Fields.offeringID,
 		},
 	}, nil
+}
+
+// spResourceType is the plan type, with the instance family appended for EC2
+// Instance plans: a plan for one family does not cover another, and the duplicate
+// check is a count budget per key. Mirrors savingsplans.Client.toCommitment.
+func spResourceType(planType, instanceFamily string) string {
+	if instanceFamily == "" {
+		return planType
+	}
+	return planType + ":" + instanceFamily
 }
 
 // planTypesForParams resolves which AWS Cost Explorer plan types to query

@@ -5,6 +5,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/costexplorer/types"
+	sptypes "github.com/aws/aws-sdk-go-v2/service/savingsplans/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -556,4 +557,28 @@ func TestParseSavingsPlansRecommendations_InvalidEstimatedUtilizationIsReported(
 		require.Len(t, recs, 1)
 		assert.Zero(t, recs[0].RecommendedUtilization)
 	})
+}
+
+// The duplicate check keys on ResourceType and Region; the held-plan side is
+// savingsplans.Client.toCommitment (plan type string, region for EC2Instance only).
+func TestParseSavingsPlanDetail_DedupeIdentity(t *testing.T) {
+	t.Parallel()
+	client := &Client{}
+	detail := &types.SavingsPlansPurchaseRecommendationDetail{
+		HourlyCommitmentToPurchase:    aws.String("0.50"),
+		EstimatedMonthlySavingsAmount: aws.String("30.00"),
+		EstimatedSavingsPercentage:    aws.String("20.0"),
+		SavingsPlansDetails:           &types.SavingsPlansDetails{InstanceFamily: aws.String("m5"), Region: aws.String("us-east-1")},
+	}
+	params := common.RecommendationParams{PaymentOption: "no-upfront", Term: "1yr"}
+
+	ec2, err := client.parseSavingsPlanDetail(detail, &params, types.SupportedSavingsPlansTypeEc2InstanceSp)
+	require.NoError(t, err)
+	assert.Equal(t, string(sptypes.SavingsPlanTypeEc2Instance)+":m5", ec2.ResourceType)
+	assert.Equal(t, "us-east-1", ec2.Region)
+
+	compute, err := client.parseSavingsPlanDetail(detail, &params, types.SupportedSavingsPlansTypeComputeSp)
+	require.NoError(t, err)
+	assert.Equal(t, string(sptypes.SavingsPlanTypeCompute), compute.ResourceType)
+	assert.Empty(t, compute.Region)
 }
