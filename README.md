@@ -29,7 +29,7 @@ go get github.com/LeanerCloud/cloud-commitments-go/pkg@main
 go get github.com/LeanerCloud/cloud-commitments-go/providers/aws@main
 ```
 
-Each module requires the Go version declared in its `go.mod` (currently 1.26.11). The CLI shows the pattern in its own `go.mod`, which pins all four library modules to the same pseudo-version.
+Each module requires the Go version declared in its `go.mod` (currently 1.26.12). The CLI shows the pattern in its own `go.mod`, which pins all four library modules to the same pseudo-version.
 
 ## Build and test
 

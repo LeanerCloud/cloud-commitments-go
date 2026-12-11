@@ -1,6 +1,6 @@
 module github.com/LeanerCloud/cloud-commitments-go/providers/aws
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/LeanerCloud/cloud-commitments-go/pkg v0.0.0-20261201015205-6abdc57cb4df
