@@ -96,6 +96,8 @@ func (c *Client) parseRecommendationDetail(ctx context.Context, details *types.R
 		return nil, fmt.Errorf("failed to parse AWS cost details: %w", err)
 	}
 
+	rec.CoveredOnDemandCost = riCoveredOnDemandCost(details, params)
+
 	// Parse AWS's own break-even estimate so common.BreakEven prefers it over
 	// the upfront/savings derivation
 	if err := parseBreakEvenMonths(rec, details); err != nil {
@@ -272,6 +274,27 @@ func (c *Client) parseAWSCostDetails(rec *common.Recommendation, details *types.
 	}
 	rec.CommitmentCurrency = commitmentCurrency(currency, string(rec.PaymentOption), details.UpfrontCost != nil, rec.CommitmentCost, rec.RecurringMonthlyCost)
 	return nil
+}
+
+// riCoveredOnDemandCost is the monthly on-demand cost of the usage the detail's
+// full CE quantity covers, from the formula GetRICommitmentRate uses. It is 0
+// (unknown, never fabricated) when the term, payment option or a required field
+// is unusable. It must be set before scaleToRoundedCount so it scales with the
+// other money fields.
+func riCoveredOnDemandCost(details *types.ReservationPurchaseRecommendationDetail, params common.RecommendationParams) float64 {
+	payment, err := convertPaymentOptionE(params.PaymentOption)
+	if err != nil {
+		return 0
+	}
+	_, months, err := riRequestTerm(params.Term)
+	if err != nil {
+		return 0
+	}
+	_, covered, err := riEffectiveAndCoveredCost(details, payment, months)
+	if err != nil {
+		return 0
+	}
+	return covered
 }
 
 // parseBreakEvenMonths copies Cost Explorer's EstimatedBreakEvenInMonths into

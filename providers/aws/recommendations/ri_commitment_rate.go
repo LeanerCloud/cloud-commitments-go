@@ -192,7 +192,9 @@ func riRateDetailMatches(d *types.ReservationPurchaseRecommendationDetail, p *RI
 }
 
 // riRateTerms returns the used effective cost and the covered on-demand cost
-// of one detail, parsed strictly.
+// of one detail, parsed strictly. Fields are checked in the order savings,
+// utilization, recurring, upfront: which one fails first decides whether the
+// error wraps ErrNoRICommitmentRate (soft skip) or is a plain error.
 func riRateTerms(d *types.ReservationPurchaseRecommendationDetail, payment types.PaymentOption, months float64) (used, covered float64, err error) {
 	savings, err := riRateField("EstimatedMonthlySavingsAmount", d.EstimatedMonthlySavingsAmount, false)
 	if err != nil {
@@ -205,16 +207,44 @@ func riRateTerms(d *types.ReservationPurchaseRecommendationDetail, payment types
 	if utilPct > 100 {
 		return 0, 0, fmt.Errorf("ri commitment rate: AverageUtilization %g exceeds 100", utilPct)
 	}
-	recurring, err := riRateField("RecurringStandardMonthlyCost", d.RecurringStandardMonthlyCost, payment == types.PaymentOptionAllUpfront)
+	eff, err := riEffectiveCost(d, payment, months)
 	if err != nil {
 		return 0, 0, err
+	}
+	return utilPct / 100 * eff, eff + savings, nil
+}
+
+// riEffectiveAndCoveredCost is the monthly effective RI cost and the covered
+// on-demand cost of one detail's whole recommended quantity:
+//
+//	eff        = RecurringStandardMonthlyCost + UpfrontCost/months
+//	covered_od = eff + EstimatedMonthlySavingsAmount
+//
+// Absent fields are ErrNoRICommitmentRate unless the payment option makes them
+// contractually zero.
+func riEffectiveAndCoveredCost(d *types.ReservationPurchaseRecommendationDetail, payment types.PaymentOption, months float64) (eff, covered float64, err error) {
+	savings, err := riRateField("EstimatedMonthlySavingsAmount", d.EstimatedMonthlySavingsAmount, false)
+	if err != nil {
+		return 0, 0, err
+	}
+	eff, err = riEffectiveCost(d, payment, months)
+	if err != nil {
+		return 0, 0, err
+	}
+	return eff, eff + savings, nil
+}
+
+// riEffectiveCost is RecurringStandardMonthlyCost + UpfrontCost/months.
+func riEffectiveCost(d *types.ReservationPurchaseRecommendationDetail, payment types.PaymentOption, months float64) (float64, error) {
+	recurring, err := riRateField("RecurringStandardMonthlyCost", d.RecurringStandardMonthlyCost, payment == types.PaymentOptionAllUpfront)
+	if err != nil {
+		return 0, err
 	}
 	upfront, err := riRateField("UpfrontCost", d.UpfrontCost, payment == types.PaymentOptionNoUpfront)
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
-	eff := recurring + upfront/months
-	return utilPct / 100 * eff, eff + savings, nil
+	return recurring + upfront/months, nil
 }
 
 // riRateField parses a non-negative finite CE string field like spRateField.

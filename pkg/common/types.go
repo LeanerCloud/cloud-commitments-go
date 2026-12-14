@@ -328,6 +328,13 @@ type Recommendation struct {
 	EstimatedSavings  float64 `json:"estimated_savings" csv:"EstimatedSavings"`
 	SavingsPercentage float64 `json:"savings_percentage" csv:"SavingsPercentage"`
 
+	// CoveredOnDemandCost is the monthly USD at on-demand rates of the usage this
+	// recommendation's quantity would cover (commitment cost plus estimated
+	// savings), the figure a consumer nets overlapping recommendations against.
+	// Zero means the parser had no usable inputs, not zero usage. It scales with
+	// the other money fields (ScaleRecommendationCosts).
+	CoveredOnDemandCost float64 `json:"covered_on_demand_cost,omitempty" csv:"-"`
+
 	// Break-even in months (populated by cloud parsers where available; used by scorer filter)
 	BreakEvenMonths float64 `json:"break_even_months,omitempty" csv:"BreakEvenMonths"`
 
@@ -414,6 +421,7 @@ func ScaleRecommendationCosts(rec Recommendation, ratio float64) Recommendation 
 	rec.CommitmentCost *= ratio
 	rec.OnDemandCost *= ratio
 	rec.EstimatedSavings *= ratio
+	rec.CoveredOnDemandCost *= ratio
 	if rec.RecurringMonthlyCost != nil {
 		scaled := *rec.RecurringMonthlyCost * ratio
 		rec.RecurringMonthlyCost = &scaled

@@ -286,6 +286,7 @@ func (c *Client) parseSavingsPlanDetail(
 		OnDemandCost:           onDemandCost,
 		Priced:                 detail.CurrentAverageHourlyOnDemandSpend != nil && detail.EstimatedMonthlySavingsAmount != nil,
 		RecurringMonthlyCost:   recurringMonthlyCost,
+		CoveredOnDemandCost:    spCoveredOnDemandCost(detail, hourlyCommitment, monthlySavings),
 		RecommendedUtilization: recommendedUtilization,
 		Timestamp:              time.Now(),
 		Account:                accountID,

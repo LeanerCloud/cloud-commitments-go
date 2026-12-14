@@ -10,6 +10,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/costexplorer"
 	"github.com/aws/aws-sdk-go-v2/service/costexplorer/types"
+
+	"github.com/LeanerCloud/cloud-commitments-go/pkg/common"
 )
 
 // ErrNoSPCommitmentRate means Cost Explorer produced no usable Savings Plan
@@ -171,6 +173,18 @@ func spRateTerms(d *types.SavingsPlansPurchaseRecommendationDetail) (usedSPCost,
 		return 0, 0, fmt.Errorf("sp commitment rate: EstimatedAverageUtilization %g exceeds 100", utilPct)
 	}
 	return utilPct / 100 * spCost, spCost + savings, nil
+}
+
+// spCoveredOnDemandCost is the monthly on-demand cost of the usage the detail's
+// commitment covers: the commitment's monthly cost (hourly x HoursPerMonth)
+// plus the monthly savings, the covered_od of GetSPCommitmentRate with the
+// hourly commitment as the cost. It is 0 (unknown, never fabricated) when CE
+// sent no hourly commitment or no savings figure.
+func spCoveredOnDemandCost(d *types.SavingsPlansPurchaseRecommendationDetail, hourlyCommitment, monthlySavings float64) float64 {
+	if d.HourlyCommitmentToPurchase == nil || d.EstimatedMonthlySavingsAmount == nil {
+		return 0
+	}
+	return hourlyCommitment*common.HoursPerMonth + monthlySavings
 }
 
 // spRateField parses a required non-negative finite CE string field. Absent is
