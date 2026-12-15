@@ -21,12 +21,6 @@ package common //nolint:revive // pkg/common is the module's core domain package
 // ArcheraSignupURL is the Archera signup link carrying CUDly attribution.
 // Shared with the CLI and kept identical to the frontend's
 // ARCHERA_SIGNUP_URL (frontend/src/archera.ts).
-//
-// NOTE: internal/email/templates.go currently sends a DIFFERENT link
-// (https://archera.ai/signup?mode=cudly). That divergence predates this
-// constant and is deliberately left alone here rather than silently
-// normalized, because the two may be distinct attribution paths on Archera's
-// side; reconciling them is a partnership question, not a refactor.
 const ArcheraSignupURL = "https://www.archera.ai/cudly"
 
 // ArcheraEnrollmentWindowDays is how long after a purchase a buyer has to
