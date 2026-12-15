@@ -42,18 +42,27 @@ func Decimal(r *big.Rat) (*string, error) {
 	return &s, nil
 }
 
+// StripUnsafe removes control, format and line/paragraph-separator characters
+// from vendor text without truncating.
+func StripUnsafe(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 // CleanString removes control, format and line/paragraph-separator characters
 // from vendor text and caps it at 256 bytes on a rune boundary.
 func CleanString(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
-			continue
-		}
-		if b.Len()+utf8.RuneLen(r) > maxVendorStrLen {
-			break
-		}
-		b.WriteRune(r)
+	s = StripUnsafe(s)
+	if len(s) <= maxVendorStrLen {
+		return s
 	}
-	return b.String()
+	cut := maxVendorStrLen
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

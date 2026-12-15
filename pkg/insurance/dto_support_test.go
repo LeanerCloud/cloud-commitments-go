@@ -37,6 +37,15 @@ func TestDecimal_NonTerminatingFailsLoud(t *testing.T) {
 	}
 }
 
+func TestStripUnsafe(t *testing.T) {
+	assert.Equal(t, "abc", StripUnsafe("a\x00b\u200b\u202ec\u2028\u2029\n\t"))
+	assert.Equal(t, "a[31mb", StripUnsafe("a\x1b[31mb"))
+	// Unlike CleanString, StripUnsafe does not truncate at 256 bytes.
+	long := strings.Repeat("a", 300)
+	assert.Equal(t, long, StripUnsafe(long+"\x00\u200b\u2028\u2029"))
+	assert.Len(t, StripUnsafe(long), 300)
+}
+
 func TestCleanString(t *testing.T) {
 	assert.Equal(t, "abc", CleanString("a\x00b\u200bc\u2028\u2029\n\t"))
 	assert.Equal(t, "plain text", CleanString("plain text"))
