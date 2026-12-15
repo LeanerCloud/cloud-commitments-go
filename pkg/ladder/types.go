@@ -173,10 +173,17 @@ const (
 	PaymentNoUpfront      = common.PaymentNoUpfront
 )
 
-var (
-	ParseTerm          = common.ParseTerm
-	ParsePaymentOption = common.ParsePaymentOption
-)
+// ParseTerm converts s into a Term, returning a descriptive error when s is
+// not a recognized value.
+func ParseTerm(s string) (Term, error) {
+	return common.ParseTerm(s)
+}
+
+// ParsePaymentOption converts s into a PaymentOption, returning a
+// descriptive error when s is not a recognized value.
+func ParsePaymentOption(s string) (PaymentOption, error) {
+	return common.ParsePaymentOption(s)
+}
 
 // LayerSpec describes a layer and the roles it fulfills within the ladder.
 // Azure reservations carry both base and buffer roles simultaneously.

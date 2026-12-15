@@ -45,7 +45,7 @@ func TestApplyCapGuardrail_KeepsFamily(t *testing.T) {
 	for i := range allocs {
 		allocs[i].OnDemandEquivalentUSDPerHour = new(big.Rat).Set(allocs[i].GapUSDPerHour)
 	}
-	got, err := applyCapGuardrail(allocs, ptr(5.0))
+	got, _, err := applyCapGuardrail(allocs, ptr(5.0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestDroppedFamilyAllocationsKeepFamilyOnTheirHolds(t *testing.T) {
 	t.Parallel()
 	tiny := familyAlloc("m5", 0)
 	tiny.GapUSDPerHour = big.NewRat(1, 1000000)
-	_, holds := dropSubMinimumAllocations([]Allocation{tiny}, nil)
+	_, holds := dropSubMinimumAllocations([]Allocation{tiny}, nil, nil)
 	if len(holds) != 1 || holds[0].Family != "m5" {
 		t.Fatalf("sub-minimum holds = %+v, want one m5 hold", holds)
 	}
