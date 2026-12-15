@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/LeanerCloud/cloud-commitments-go/pkg/httpclient"
 )
@@ -92,7 +91,7 @@ func newClient(baseURL string, cfg Config, hc *http.Client) (*Client, error) {
 	// The key travels in an HTTP header and is redacted verbatim from vendor
 	// text, so only printable ASCII is accepted: an invisible or look-alike
 	// character in the key would let a vendor echo defeat the redaction once
-	// cleanMessage strips it. The error names the position, never the key.
+	// StripUnsafe strips it. The error names the position, never the key.
 	for i := 0; i < len(key); i++ {
 		if key[i] < 0x21 || key[i] > 0x7e {
 			return nil, fmt.Errorf("archera API key contains a non-printable or non-ASCII character at byte %d", i)
@@ -272,7 +271,7 @@ func newHTTPError(resp *http.Response, redact func(string) string) *HTTPError {
 // invisible characters first so a split key is reassembled, then redact the
 // key, then truncate (redacting after the cut would leave a key prefix).
 func sanitizeVendorText(msg string, redact func(string) string) string {
-	return truncate(redact(cleanMessage(msg)), maxErrorMessageLen)
+	return truncate(redact(StripUnsafe(msg)), maxErrorMessageLen)
 }
 
 // sanitizedError carries the sanitized text of a decode error while keeping
@@ -291,18 +290,6 @@ func (e *sanitizedError) Unwrap() error { return e.err }
 // the client's redactor.
 func sanitizeDecodeError(err error, redact func(string) string) error {
 	return &sanitizedError{msg: sanitizeVendorText(err.Error(), redact), err: err}
-}
-
-// cleanMessage drops control characters (log forging, ANSI injection) and the
-// invisible format, line and paragraph separators (Cf, Zl, Zp) that spoof
-// bidi text, forge line breaks or split an echoed key.
-func cleanMessage(msg string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
-			return -1
-		}
-		return r
-	}, msg)
 }
 
 func truncate(s string, n int) string {
