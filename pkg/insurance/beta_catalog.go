@@ -15,6 +15,21 @@ import (
 // requires #798 live verification.
 type BetaCatalogClient interface {
 	CatalogSKUs(ctx context.Context, filter CatalogSKUFilter) ([]CatalogSKU, error)
+	OfferComparison(ctx context.Context, req CatalogOfferComparisonRequest) (*CatalogOfferComparisonResponse, error)
+}
+
+var _ BetaCatalogClient = (*Client)(nil)
+
+const maxCatalogComparisonSKUs = 100
+
+// CatalogOfferComparisonRequest selects 1-100 catalog SKUs and optional
+// quantity/term/payment filters for hypothetical comparison.
+type CatalogOfferComparisonRequest struct {
+	OnlyMostFlexibleCommitmentType *bool
+	SKUIDs                         []string
+	ContractTerms                  []string
+	PaymentOptions                 []PaymentOption
+	Quantity                       int64
 }
 
 func (c *Client) betaCatalogPath(suffix string) string {
@@ -103,4 +118,65 @@ func (c *Client) catalogSKUsPage(ctx context.Context, base url.Values, page, pag
 		return nil, meta, errors.New("X-Pagination: catalog SKU count disagrees with metadata")
 	}
 	return items, meta, nil
+}
+
+// OfferComparison reads GET /beta/v1/org/{org}/catalog/skus/offer-comparison
+// for 1-100 hypothetical SKUs, preserving the 8 MiB response cap and error redaction.
+func (c *Client) OfferComparison(ctx context.Context, req CatalogOfferComparisonRequest) (*CatalogOfferComparisonResponse, error) {
+	q, err := buildOfferComparisonQuery(req)
+	if err != nil {
+		return nil, err
+	}
+	body, fetchedAt, err := c.get(ctx, c.betaCatalogPath("/skus/offer-comparison"), q)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = body.Close() }()
+	resp, err := DecodeCatalogOfferComparison(&boundedReader{r: body, n: maxResponseBytes}, c.orgID, fetchedAt)
+	if err != nil {
+		return nil, sanitizeDecodeError(err, c.redact)
+	}
+	return resp, nil
+}
+
+func buildOfferComparisonQuery(req CatalogOfferComparisonRequest) (url.Values, error) {
+	if len(req.SKUIDs) == 0 || len(req.SKUIDs) > maxCatalogComparisonSKUs {
+		return nil, fmt.Errorf("sku_ids must contain 1 to %d entries", maxCatalogComparisonSKUs)
+	}
+	if req.Quantity < 0 {
+		return nil, errors.New("quantity must be nonnegative")
+	}
+	q := url.Values{}
+	for _, id := range req.SKUIDs {
+		if !isUUID(id) {
+			return nil, fmt.Errorf("catalog SKU ID %q must be a UUID", id)
+		}
+		q.Add("sku_ids", id)
+	}
+	if err := addOfferComparisonOptions(q, req); err != nil {
+		return nil, err
+	}
+	return q, nil
+}
+
+func addOfferComparisonOptions(q url.Values, req CatalogOfferComparisonRequest) error {
+	if req.Quantity > 0 {
+		q.Set("quantity", strconv.FormatInt(req.Quantity, 10))
+	}
+	if req.OnlyMostFlexibleCommitmentType != nil {
+		q.Set("only_most_flexible_commitment_type", strconv.FormatBool(*req.OnlyMostFlexibleCommitmentType))
+	}
+	for _, t := range req.ContractTerms {
+		if _, ok := contractTerms[t]; !ok {
+			return fmt.Errorf("unsupported contract term %q", t)
+		}
+		q.Add("contract_terms", t)
+	}
+	for _, p := range req.PaymentOptions {
+		if _, err := parsePayment(string(p)); err != nil {
+			return fmt.Errorf("payment option: %w", err)
+		}
+		q.Add("payment_options", string(p))
+	}
+	return nil
 }
