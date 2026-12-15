@@ -3,6 +3,7 @@ package ladder
 import (
 	"fmt"
 	"math/big"
+	"slices"
 	"time"
 )
 
@@ -45,10 +46,14 @@ type TrancheInput struct {
 // buy-now amount that lives only in a plan would be neither netted nor
 // executed. A fully-delayed ramp simply has no tranche with FireAfter == Now.
 type TrancheResult struct {
-	// Tranches holds one scheduled row per non-zero ramp step, in step order
-	// within each allocation. Each row has status TrancheStatusScheduled and
-	// FireAfter = Now + AfterDays.
+	// Tranches holds one scheduled row per executable ramp step (at or above
+	// the minimum commitment threshold), in step order within each allocation.
+	// Each row has status TrancheStatusScheduled and FireAfter = Now + AfterDays.
 	Tranches []Tranche
+	// Holds records informational ActionHold entries for any ramp step amount
+	// or remainder that fell below the minimum commitment threshold and could
+	// not be coalesced into a later step.
+	Holds []PlannedAction
 }
 
 // BuildTranches turns each Allocation into one Tranche row per ramp step,
@@ -169,38 +174,55 @@ func validateTrancheIDs(tranches []Tranche) error {
 
 // processAllocation splits one allocation across all ramp steps. Each step
 // amount is clamped to the remaining unallocated gap (see computeStepAmount)
-// and the last step receives the exact leftover, so the sum of all produced
+// and the last step receives the exact leftover, so the sum of all step
 // amounts equals the allocation gap exactly for every Validate-passing
-// schedule, regardless of binary-float rounding in the step fractions. Steps
-// with a zero computed amount are skipped; priorSum is still updated (adding
-// zero is a no-op) to keep the remainder arithmetic consistent.
+// schedule, regardless of binary-float rounding in the step fractions.
+//
+// Steps whose amount is below the minimum commitment ($0.01/hr) are carried
+// forward into later steps without accelerating spend; once the carried total
+// reaches the minimum, a Tranche is emitted at that step's FireAfter. Any
+// sub-minimum remainder after the last step is emitted as an ActionHold in
+// result.Holds so no money action is silently dropped or executed sub-minimum.
 func processAllocation(in *TrancheInput, alloc Allocation, steps []RampStep, result *TrancheResult) error {
 	nSteps := len(steps)
+	minStep := minAllocatableGap()
 	priorSum := new(big.Rat)
+	carry := new(big.Rat)
 	for i, step := range steps {
 		isLast := i == nSteps-1
 		amount := computeStepAmount(alloc.GapUSDPerHour, step.Fraction, isLast, priorSum)
 		if !isLast {
-			// Accumulate before the zero-skip check: adding a zero amount is a
-			// no-op on priorSum, but always updating keeps the remainder
-			// arithmetic consistent regardless of which earlier steps were
-			// skipped.
 			priorSum.Add(priorSum, amount)
 		}
 		if amount.Sign() == 0 {
-			// Zero amounts are skipped to avoid zero-amount purchases or
-			// tranches (PlannedAction.Validate would reject them). A zero can
-			// arise when earlier steps' exact rational fractions already
-			// consumed the whole gap and the clamp in computeStepAmount
-			// floored this step at the remaining zero. The clamp keeps the
-			// grand total exactly equal to the gap regardless of skips.
 			continue
 		}
-		if err := appendStep(in, alloc, step, i, amount, result); err != nil {
+		carry.Add(carry, amount)
+		if carry.Cmp(minStep) < 0 {
+			continue
+		}
+		if err := appendStep(in, alloc, step, i, carry, result); err != nil {
 			return err
 		}
+		carry = new(big.Rat)
+	}
+	if carry.Sign() > 0 {
+		result.Holds = append(result.Holds, subMinimumStepHold(alloc, carry, minStep))
 	}
 	return nil
+}
+
+func subMinimumStepHold(alloc Allocation, amount, minStep *big.Rat) PlannedAction {
+	return PlannedAction{
+		Action: ActionHold,
+		Layer:  alloc.Layer,
+		Family: alloc.Family,
+		Rationale: fmt.Sprintf(
+			"ramp step amount of %s on %s is below minimum commitment %s; held",
+			fmtRatUSD(amount), keyOf(alloc.Layer, alloc.Family), fmtRatUSD(minStep),
+		),
+		DataSources: slices.Clone(alloc.DataSources),
+	}
 }
 
 // appendStep turns one non-zero step amount into a Tranche.

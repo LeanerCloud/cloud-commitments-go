@@ -408,16 +408,12 @@ func TestBuildTranches_InexactFractionRemainder(t *testing.T) {
 	assertAllValid(t, result)
 }
 
-// TestBuildTranches_TinyGapExactness verifies that even for very small gap
-// values (e.g. $0.001/hr) the total across all steps reconstructs the gap
-// exactly. With exact big.Rat arithmetic and positive fractions, step amounts
-// are never zero for a positive gap.
+// TestBuildTranches_TinyGapExactness verifies G5-2: when an entire allocation
+// is below the $0.01/hr minimum commitment (e.g. $0.001/hr), BuildTranches must
+// not emit sub-minimum tranches; it holds the amount instead.
 func TestBuildTranches_TinyGapExactness(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
-	// $1/1000 per hour = $0.001/hr, smaller than the $0.01 min-allocatable
-	// threshold but valid as a raw amount for BuildTranches (threshold is
-	// enforced by Allocate, not BuildTranches).
 	gap := new(big.Rat).SetFrac64(1, 1000)
 
 	in := baseInput(baseConfig(inexactFracRamp()), []Allocation{
@@ -435,11 +431,12 @@ func TestBuildTranches_TinyGapExactness(t *testing.T) {
 		t.Fatalf("BuildTranches() error = %v", err)
 	}
 
-	got := totalAmount(result)
-	if got.Cmp(gap) != 0 {
-		t.Errorf("tiny gap total = %s, want %s", got.RatString(), gap.RatString())
+	if len(result.Tranches) != 0 {
+		t.Errorf("Tranches count = %d, want 0 (below minimum commitment)", len(result.Tranches))
 	}
-	assertAllValid(t, result)
+	if len(result.Holds) != 1 || !strings.Contains(result.Holds[0].Rationale, "minimum") {
+		t.Errorf("Holds = %+v, want 1 hold naming minimum", result.Holds)
+	}
 }
 
 // TestBuildTranches_IDsStamped verifies that produced tranches carry the IDs
@@ -891,4 +888,63 @@ func TestBuildTranches_ImmediateStepIsTranche(t *testing.T) {
 		t.Errorf("total = %s, want %s", got.RatString(), gap.RatString())
 	}
 	assertAllValid(t, result)
+}
+
+// TestBuildTranches_SubMinimumSteps verifies G5-2: ramp splits that fall below
+// the $0.01/hr minimum commitment are carried forward into later steps without
+// accelerating spend, and any sub-minimum remainder is held cleanly in Holds.
+func TestBuildTranches_SubMinimumSteps(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+	minStep := minAllocatableGap()
+
+	t.Run("carries sub-minimum immediate step forward and holds sub-minimum tail", func(t *testing.T) {
+		t.Parallel()
+		// $0.02/hr over 0.4/0.3/0.3 -> raw 0.008, 0.006, 0.006.
+		// Step 0 ($0.008) carries to step 1 -> $0.014 at day 30; step 2 ($0.006) is held.
+		gap := big.NewRat(2, 100)
+		alloc := Allocation{
+			Layer: LayerComputeSP, GapUSDPerHour: gap, Rate: big.NewRat(1, 1),
+			Rationale: "sub-min split", DataSources: []string{"test"},
+		}
+		res, err := BuildTranches(baseInput(baseConfig(threeStepRamp()), []Allocation{alloc}, now))
+		if err != nil {
+			t.Fatalf("BuildTranches() error = %v", err)
+		}
+		if len(res.Tranches) != 1 {
+			t.Fatalf("Tranches = %d, want 1 (step 1 at day 30); got %+v", len(res.Tranches), res.Tranches)
+		}
+		tr := res.Tranches[0]
+		if tr.StepIndex != 1 || !tr.FireAfter.Equal(now.AddDate(0, 0, 30)) {
+			t.Errorf("tranche step/fireAfter = %d/%v, want step 1 at +30d", tr.StepIndex, tr.FireAfter)
+		}
+		if amt := trancheAmount(tr); amt.Cmp(minStep) < 0 {
+			t.Errorf("tranche amount %s < minimum %s", amt.RatString(), minStep.RatString())
+		}
+		if len(res.Holds) != 1 || res.Holds[0].Layer != LayerComputeSP || !strings.Contains(res.Holds[0].Rationale, "minimum") {
+			t.Errorf("Holds = %+v, want 1 hold explaining sub-minimum tail", res.Holds)
+		}
+		assertAllValid(t, res)
+	})
+
+	t.Run("carries sub-minimum step forward to meet minimum without hold", func(t *testing.T) {
+		t.Parallel()
+		// $0.015/hr over 0.5/0.5 -> raw 0.0075, 0.0075 -> combined $0.015 at day 30.
+		gap := big.NewRat(15, 1000)
+		alloc := Allocation{
+			Layer: LayerComputeSP, GapUSDPerHour: gap, Rate: big.NewRat(1, 1),
+			Rationale: "coalesce", DataSources: []string{"test"},
+		}
+		res, err := BuildTranches(baseInput(baseConfig(delayedRamp()), []Allocation{alloc}, now))
+		if err != nil {
+			t.Fatalf("BuildTranches() error = %v", err)
+		}
+		if len(res.Tranches) != 1 || len(res.Holds) != 0 {
+			t.Fatalf("got %d tranches, %d holds; want 1 tranche, 0 holds", len(res.Tranches), len(res.Holds))
+		}
+		if amt := trancheAmount(res.Tranches[0]); amt.Cmp(gap) != 0 {
+			t.Errorf("amount = %s, want %s", amt.RatString(), gap.RatString())
+		}
+		assertAllValid(t, res)
+	})
 }

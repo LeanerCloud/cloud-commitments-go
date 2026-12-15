@@ -2004,3 +2004,91 @@ func TestHoldReshapedBufferAllocations_MergedBaseBufferKept(t *testing.T) {
 		t.Errorf("want merged allocation kept, got kept=%+v holds=%+v", kept, holds)
 	}
 }
+
+// TestAllocate_CapScalingZerosRun_HoldNamesCap verifies G5-3: when
+// max_hourly_commit_per_run scales allocations down below the $0.01/hr minimum
+// so dropSubMinimumAllocations zeros the run, every resulting hold names the cap.
+func TestAllocate_CapScalingZerosRun_HoldNamesCap(t *testing.T) {
+	t.Parallel()
+	cfg := validConfigAWS()
+	cfg.MaxHourlyCommitPerRun = ptr(0.015) // scales $4/$1/$5 ($10 total) to $0.006/$0.0015/$0.0075
+	layers := awsLayers()
+	result, err := Allocate(&AllocationInput{
+		Config:          cfg,
+		Layers:          layers,
+		Baseline:        UsageBaseline{LowWaterUSDPerHour: ptr(10.0), StableUSDPerHour: ptr(4.0)},
+		LayerStates:     zeroStates(layers),
+		Now:             nowFixed(),
+		InFlight:        noInFlight(),
+		CommitmentRates: unitRates(),
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result.Allocations) != 0 || !result.IsNoOp() {
+		t.Fatalf("expected cap-zeroed run to be a no-op, got allocs=%+v", result.Allocations)
+	}
+	if len(result.Holds) != 3 {
+		t.Fatalf("expected 3 holds (one per capped allocation), got %d: %+v", len(result.Holds), result.Holds)
+	}
+	for _, h := range result.Holds {
+		if !strings.Contains(h.Rationale, "max_hourly_commit_per_run") || !strings.Contains(h.Rationale, "$0.0150/hr") {
+			t.Errorf("hold rationale must name cap and amount, got %q", h.Rationale)
+		}
+	}
+}
+
+// TestAllocate_MinBoundary verifies G5-8: the $0.01/hr threshold uses < min
+// consistently so exact $0.01/hr is allocated/kept while $0.0099/hr is held/dropped.
+func TestAllocate_MinBoundary(t *testing.T) {
+	t.Parallel()
+	layers := awsLayers()
+	for _, tc := range []struct {
+		name     string
+		lowWater float64
+		pct      float64
+		wantBuy  bool
+	}{
+		{"below min 0.0099", 0.0099, 100, false},
+		{"exact min 0.01 via 1.0*1%", 1.0, 1, true},
+		{"exact min 0.01 literal", 0.01, 100, true},
+		{"above min 0.0101", 0.0101, 100, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validConfigAWS()
+			cfg.BufferFraction = 0
+			cfg.TargetCoveragePct = tc.pct
+			res, err := Allocate(&AllocationInput{
+				Config:          cfg,
+				Layers:          layers,
+				Baseline:        UsageBaseline{LowWaterUSDPerHour: ptr(tc.lowWater)},
+				LayerStates:     zeroStates(layers),
+				Now:             nowFixed(),
+				InFlight:        noInFlight(),
+				CommitmentRates: unitRates(),
+			})
+			if err != nil {
+				t.Fatalf("Allocate error: %v", err)
+			}
+			gotBuy := len(res.Allocations) > 0
+			if gotBuy != tc.wantBuy {
+				t.Fatalf("buy=%v, want %v (allocs=%+v holds=%+v)", gotBuy, tc.wantBuy, res.Allocations, res.Holds)
+			}
+		})
+	}
+
+	t.Run("dropSubMinimumAllocations keeps exact 1/100", func(t *testing.T) {
+		allocs := []Allocation{
+			{Layer: LayerConvertibleRI, GapUSDPerHour: big.NewRat(99, 10000)},
+			{Layer: LayerComputeSP, GapUSDPerHour: big.NewRat(1, 100)},
+			{Layer: LayerEC2InstanceSP, Family: "m5", GapUSDPerHour: big.NewRat(101, 10000)},
+		}
+		kept, holds := dropSubMinimumAllocations(allocs, nil, nil)
+		if len(kept) != 2 || kept[0].Layer != LayerComputeSP || kept[1].Layer != LayerEC2InstanceSP {
+			t.Fatalf("kept = %+v, want ComputeSP (1/100) and EC2InstanceSP (101/10000)", kept)
+		}
+		if len(holds) != 1 || holds[0].Layer != LayerConvertibleRI {
+			t.Fatalf("holds = %+v, want ConvertibleRI (99/10000)", holds)
+		}
+	})
+}
