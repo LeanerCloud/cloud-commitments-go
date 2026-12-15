@@ -115,7 +115,10 @@ type LadderPlan struct {
 	// input is nil. All three summary fields are on-demand-equivalent USD/hr.
 	GapUSDPerHour *big.Rat
 	Actions       []PlannedAction
-	Baseline      UsageBaseline
+	// Tranches holds the full ramp schedule produced by BuildTranches for this
+	// run (both immediate and future steps). Optional for direct callers.
+	Tranches []Tranche
+	Baseline UsageBaseline
 }
 
 // Validate checks that the plan is self-consistent: a valid scope, a set
@@ -132,6 +135,11 @@ func (p *LadderPlan) Validate() error {
 	for i := range p.Actions {
 		if err := p.Actions[i].Validate(); err != nil {
 			return fmt.Errorf("action[%d]: %w", i, err)
+		}
+	}
+	for i := range p.Tranches {
+		if err := p.Tranches[i].Validate(); err != nil {
+			return fmt.Errorf("tranche[%d]: %w", i, err)
 		}
 	}
 	return nil

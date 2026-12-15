@@ -70,6 +70,7 @@ func BuildPlan(in *PlanInput) (*LadderPlan, error) {
 		GeneratedAt:        in.Now,
 		ExistingUSDPerHour: new(big.Rat).Set(in.Result.NetExistingUSDPerHour),
 		Actions:            actions,
+		Tranches:           slices.Clone(in.Tranches.Tranches),
 		Baseline:           in.Baseline,
 	}
 	if in.Target != nil {
