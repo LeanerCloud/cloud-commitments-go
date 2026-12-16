@@ -21,13 +21,20 @@ func extractEC2RIParams(rec *common.Recommendation) (ec2RIParams, bool) {
 	inst := resolvedInstanceType(rec.ResourceType, cd.InstanceType)
 	nativeTerm, termOK := mapCommonTermToArchera(rec.Term)
 	payment, payOK := mapCommonPaymentToArchera(rec.PaymentOption)
-	if inst == "" || !usableSource(inst) || !termOK || !payOK {
+	if !validIdentityField(inst, true) || !validIdentityField(cd.Platform, false) || !validIdentityField(cd.Tenancy, true) || !termOK || !payOK {
 		return ec2RIParams{}, false
 	}
 	return ec2RIParams{
 		instanceType: inst, platform: cd.Platform, tenancy: cd.Tenancy,
 		nativeTerm: nativeTerm, payment: payment,
 	}, true
+}
+
+func validIdentityField(s string, rejectSpace bool) bool {
+	if s == "" || !validFilterValue(s) {
+		return false
+	}
+	return !rejectSpace || usableSource(s)
 }
 
 func isEC2RIRecommendation(rec *common.Recommendation) bool {
@@ -37,17 +44,14 @@ func isEC2RIRecommendation(rec *common.Recommendation) bool {
 	if rec.Service != common.ServiceEC2 && rec.Service != common.ServiceCompute {
 		return false
 	}
-	return rec.Count > 0 && rec.Region != "" && usableSource(rec.Region)
+	return rec.Count > 0 && validIdentityField(rec.Region, true)
 }
 
 func computeDetailsFrom(details common.ServiceDetails) (common.ComputeDetails, bool) {
-	if details == nil {
-		return common.ComputeDetails{}, true
-	}
 	switch d := details.(type) {
 	case *common.ComputeDetails:
 		if d == nil {
-			return common.ComputeDetails{}, true
+			return common.ComputeDetails{}, false
 		}
 		return *d, true
 	case common.ComputeDetails:

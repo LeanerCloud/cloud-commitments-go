@@ -3,6 +3,7 @@ package insurance
 import (
 	"context"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -139,7 +140,7 @@ func TestQuoteCatalogRecommendation_Scenarios(t *testing.T) {
 
 	t.Run(">1 SKUs -> ambiguous with no comparison call", func(t *testing.T) {
 		t.Parallel()
-		two := strings.TrimSuffix(skuJSON, "]\n") + `,{"id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","provider":"aws","instance_type":"m5.large","region_code":"us-east-1"}]`
+		two := strings.TrimSuffix(skuJSON, "]\n") + `,{"id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","provider":"aws","instance_type":"m5.large","region_code":"us-east-1","operating_system":"Linux/UNIX","tenancy":"default","is_reservable":true}]`
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/catalog/skus") {
 				w.Header().Set("X-Pagination", `{"total":2,"total_pages":1,"page":1,"first_page":1,"last_page":1}`)
@@ -156,6 +157,33 @@ func TestQuoteCatalogRecommendation_Scenarios(t *testing.T) {
 		assert.Equal(t, QuoteStatusAmbiguous, got.Status)
 		assert.Equal(t, ReasonAmbiguousCatalogSKUs, got.Reason)
 	})
+
+	for name, skuOverride := range map[string]string{
+		"mismatched provider":   `[{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","provider":"azure","instance_type":"m5.large","region_code":"us-east-1","operating_system":"Linux/UNIX","tenancy":"default","is_reservable":true}]`,
+		"mismatched os":         `[{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","provider":"aws","instance_type":"m5.large","region_code":"us-east-1","operating_system":"Windows","tenancy":"default","is_reservable":true}]`,
+		"mismatched tenancy":    `[{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","provider":"aws","instance_type":"m5.large","region_code":"us-east-1","operating_system":"Linux/UNIX","tenancy":"dedicated","is_reservable":true}]`,
+		"is_reservable false":   `[{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","provider":"aws","instance_type":"m5.large","region_code":"us-east-1","operating_system":"Linux/UNIX","tenancy":"default","is_reservable":false}]`,
+		"is_reservable missing": `[{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","provider":"aws","instance_type":"m5.large","region_code":"us-east-1","operating_system":"Linux/UNIX","tenancy":"default"}]`,
+	} {
+		t.Run("SKU attribute mismatch "+name+" -> unavailable", func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/catalog/skus") {
+					w.Header().Set("X-Pagination", `{"total":1,"total_pages":1,"page":1,"first_page":1,"last_page":1}`)
+					_, _ = w.Write([]byte(skuOverride))
+					return
+				}
+				t.Fatal("offer-comparison must not be called when SKU attributes fail verification")
+			}))
+			t.Cleanup(srv.Close)
+			c, err := newClient(srv.URL, Config{APIKey: NewSecret(testKey), OrgID: testOrg}, srv.Client())
+			require.NoError(t, err)
+			got, err := QuoteCatalogRecommendation(context.Background(), c, testEC2RIRecommendation())
+			require.NoError(t, err)
+			assert.Equal(t, QuoteStatusUnavailable, got.Status)
+			assert.Nil(t, got.Quote)
+		})
+	}
 
 	t.Run("no guaranteed candidate classifies native only", func(t *testing.T) {
 		t.Parallel()
@@ -200,6 +228,60 @@ func TestQuoteCatalogRecommendation_Scenarios(t *testing.T) {
 			assert.Nil(t, got.Quote)
 		})
 	}
+	t.Run("skipped_skus -> unavailable", func(t *testing.T) {
+		t.Parallel()
+		cmp := `{"data":[],"skipped_skus":["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]}`
+		_, c := newBetaQuoteServer(t, skuJSON, cmp)
+		got, err := QuoteCatalogRecommendation(context.Background(), c, testEC2RIRecommendation())
+		require.NoError(t, err)
+		assert.Equal(t, QuoteStatusUnavailable, got.Status)
+		assert.Nil(t, got.Quote)
+	})
+
+	t.Run("mismatched row quantity -> QuoteErrInvalidResponse", func(t *testing.T) {
+		t.Parallel()
+		cmp := strings.Replace(readBetaFixture(t, "catalog_offer_comparison_ec2.json"), `"quantity": 2`, `"quantity": 1`, 1)
+		_, c := newBetaQuoteServer(t, skuJSON, cmp)
+		_, err := QuoteCatalogRecommendation(context.Background(), c, testEC2RIRecommendation())
+		requireQuoteError(t, err, QuoteErrInvalidResponse, stageOfferComparison)
+	})
+
+	t.Run("unrepresentable decimal -> QuoteErrUnrepresentable", func(t *testing.T) {
+		t.Parallel()
+		res := true
+		stub := &stubBetaClient{
+			skus: []CatalogSKU{{
+				ID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", Provider: common.ProviderAWS,
+				InstanceType: "m5.large", RegionCode: "us-east-1", OperatingSystem: "Linux/UNIX",
+				Tenancy: "default", IsReservable: &res,
+			}},
+			cmp: &CatalogOfferComparisonResponse{
+				FetchedAt: time.Now().UTC(),
+				Data: []CatalogOfferComparisonSKU{{
+					SKUID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", Quantity: 2,
+					Candidates: []OfferCandidate{{
+						OfferID: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", CommitmentType: "aws/AmazonEC2",
+						DiscountRate: big.NewRat(1, 3),
+					}},
+				}},
+			},
+		}
+		_, err := QuoteCatalogRecommendation(context.Background(), stub, testEC2RIRecommendation())
+		requireQuoteError(t, err, QuoteErrUnrepresentable, stageBuild)
+	})
+}
+
+type stubBetaClient struct {
+	skus []CatalogSKU
+	cmp  *CatalogOfferComparisonResponse
+}
+
+func (s *stubBetaClient) CatalogSKUs(context.Context, CatalogSKUFilter) ([]CatalogSKU, error) {
+	return s.skus, nil
+}
+
+func (s *stubBetaClient) OfferComparison(context.Context, CatalogOfferComparisonRequest) (*CatalogOfferComparisonResponse, error) {
+	return s.cmp, nil
 }
 
 func TestQuoteCatalogRecommendation_IneligibleErrorsAndCancellation(t *testing.T) {
@@ -212,23 +294,41 @@ func TestQuoteCatalogRecommendation_IneligibleErrorsAndCancellation(t *testing.T
 	_, err = QuoteCatalogRecommendation(context.Background(), c, nil)
 	requireQuoteError(t, err, QuoteErrInvalidRequest, stageRequest)
 
-	inelig := testEC2RIRecommendation()
-	inelig.Provider = common.ProviderGCP
-	got, err := QuoteCatalogRecommendation(context.Background(), c, inelig)
-	require.NoError(t, err)
-	assert.Equal(t, QuoteStatusIneligible, got.Status)
+	for name, mut := range map[string]func(*common.Recommendation){
+		"wrong provider":   func(r *common.Recommendation) { r.Provider = common.ProviderGCP },
+		"nil details":      func(r *common.Recommendation) { r.Details = nil },
+		"empty platform":   func(r *common.Recommendation) { r.Details.(*common.ComputeDetails).Platform = "" },
+		"control platform": func(r *common.Recommendation) { r.Details.(*common.ComputeDetails).Platform = "Linux\n" },
+	} {
+		inelig := testEC2RIRecommendation()
+		mut(inelig)
+		got, inErr := QuoteCatalogRecommendation(context.Background(), c, inelig)
+		require.NoError(t, inErr, name)
+		assert.Equal(t, QuoteStatusIneligible, got.Status, name)
+	}
 	assert.Empty(t, s.reqs)
 
-	s.failOn, s.status = "/offer-comparison", http.StatusBadGateway
+	s.failOn, s.status = "/offer-comparison", http.StatusBadRequest
 	_, err = QuoteCatalogRecommendation(context.Background(), c, testEC2RIRecommendation())
-	qe := requireQuoteError(t, err, QuoteErrVendorUnavailable, stageOfferComparison)
+	qe := requireQuoteError(t, err, QuoteErrRejected, stageOfferComparison)
+	assert.Equal(t, http.StatusBadRequest, qe.Status)
 	assert.NotContains(t, qe.Error(), "VENDOR-SECRET")
 	assert.NotContains(t, qe.Error(), testKey)
 
+	s.failOn, s.status = "/offer-comparison", http.StatusBadGateway
+	_, err = QuoteCatalogRecommendation(context.Background(), c, testEC2RIRecommendation())
+	requireQuoteError(t, err, QuoteErrVendorUnavailable, stageOfferComparison)
+
 	s.failOn, s.hang = "", true
-	ctx, cancel := context.WithCancel(context.Background())
+	ctxCancel, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = QuoteCatalogRecommendation(ctx, c, testEC2RIRecommendation())
+	_, err = QuoteCatalogRecommendation(ctxCancel, c, testEC2RIRecommendation())
 	requireQuoteError(t, err, QuoteErrCanceled, stageCatalogSKUs)
 	assert.ErrorIs(t, err, context.Canceled)
+
+	ctxTimeout, cancelTimeout := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelTimeout()
+	_, err = QuoteCatalogRecommendation(ctxTimeout, c, testEC2RIRecommendation())
+	requireQuoteError(t, err, QuoteErrTimeout, stageCatalogSKUs)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }

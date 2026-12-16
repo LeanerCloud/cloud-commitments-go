@@ -58,7 +58,7 @@ func QuoteCatalogRecommendation(ctx context.Context, client BetaCatalogClient, r
 	if err != nil {
 		return nil, quoteFailure(ctx, err, stageOfferComparison)
 	}
-	return buildCatalogQuoteFromComparison(sku, resp)
+	return buildCatalogQuoteFromComparison(sku, int64(rec.Count), resp)
 }
 
 func resolveSingleCatalogSKU(ctx context.Context, client BetaCatalogClient, region string, p ec2RIParams) (CatalogSKU, *CatalogRecommendationQuote, error) {
@@ -80,7 +80,7 @@ func resolveSingleCatalogSKU(ctx context.Context, client BetaCatalogClient, regi
 	}
 	matched := make([]CatalogSKU, 0, len(skus))
 	for i := range skus {
-		if skus[i].InstanceType == p.instanceType && skus[i].RegionCode == region {
+		if skuMatchesEC2RI(&skus[i], region, p) {
 			matched = append(matched, skus[i])
 		}
 	}
@@ -94,18 +94,28 @@ func resolveSingleCatalogSKU(ctx context.Context, client BetaCatalogClient, regi
 	}
 }
 
-func buildCatalogQuoteFromComparison(sku CatalogSKU, resp *CatalogOfferComparisonResponse) (*CatalogRecommendationQuote, error) {
+func skuMatchesEC2RI(sku *CatalogSKU, region string, p ec2RIParams) bool {
+	return sku.Provider == common.ProviderAWS &&
+		sku.InstanceType == p.instanceType &&
+		sku.RegionCode == region &&
+		sku.OperatingSystem == p.platform &&
+		sku.Tenancy == p.tenancy &&
+		sku.IsReservable != nil && *sku.IsReservable
+}
+
+func buildCatalogQuoteFromComparison(sku CatalogSKU, wantQuantity int64, resp *CatalogOfferComparisonResponse) (*CatalogRecommendationQuote, error) {
 	if resp == nil {
 		return nil, &QuoteError{Kind: QuoteErrInvalidResponse, Stage: stageOfferComparison}
 	}
-	for _, skipped := range resp.SkippedSKUs {
-		if strings.EqualFold(skipped.SKUID, sku.ID) {
-			return &CatalogRecommendationQuote{Status: QuoteStatusUnavailable, Reason: ReasonIdentityUnproven}, nil
-		}
+	if isSkippedCatalogSKU(resp.SkippedSKUs, sku.ID) {
+		return &CatalogRecommendationQuote{Status: QuoteStatusUnavailable, Reason: ReasonIdentityUnproven}, nil
 	}
 	row := findCatalogSKURow(resp.Data, sku.ID)
 	if row == nil {
 		return &CatalogRecommendationQuote{Status: QuoteStatusUnavailable, Reason: ReasonIdentityUnproven}, nil
+	}
+	if row.Quantity != wantQuantity {
+		return nil, &QuoteError{Kind: QuoteErrInvalidResponse, Stage: stageOfferComparison}
 	}
 	if row.PricingStatus != "" && row.PricingStatus != CatalogPricingOK {
 		return &CatalogRecommendationQuote{
@@ -125,6 +135,15 @@ func buildCatalogQuoteFromComparison(sku CatalogSKU, resp *CatalogOfferCompariso
 		return nil, &QuoteError{Kind: QuoteErrInvalidResponse, Stage: stageBuild}
 	}
 	return &CatalogRecommendationQuote{Status: QuoteStatusQuote, Quote: dto, PricingStatus: row.PricingStatus}, nil
+}
+
+func isSkippedCatalogSKU(skipped []SkippedSKU, skuID string) bool {
+	for _, s := range skipped {
+		if strings.EqualFold(s.SKUID, skuID) {
+			return true
+		}
+	}
+	return false
 }
 
 func findCatalogSKURow(rows []CatalogOfferComparisonSKU, skuID string) *CatalogOfferComparisonSKU {
