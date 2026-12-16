@@ -60,7 +60,7 @@ type OfferCandidate struct {
 
 // LeaseBacked reports whether an Archera lease is attached to this candidate.
 func (c OfferCandidate) LeaseBacked() bool {
-	return c.LeaseMenuItemID != nil && *c.LeaseMenuItemID != ""
+	return c.LeaseMenuItemID != nil && CleanString(*c.LeaseMenuItemID) != ""
 }
 
 // CatalogOnDemandDelta holds candidate-or-target deltas against on-demand.

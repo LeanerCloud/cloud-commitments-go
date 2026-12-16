@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -65,7 +66,7 @@ func (w *wireOfferCandidate) validateBasic() error {
 	if w.CommitmentType == "" {
 		return fmt.Errorf("commitment_type: %w", errMissing)
 	}
-	if w.LeaseMenuItemID != nil && *w.LeaseMenuItemID == "" {
+	if w.LeaseMenuItemID != nil && CleanString(*w.LeaseMenuItemID) == "" {
 		return errors.New("lease_menu_item_id: must not be empty when non-null")
 	}
 	return nil
@@ -103,6 +104,12 @@ func (w *wireCatalogTarget) toTarget() (CatalogOfferTarget, error) {
 		ActualCommitmentType:    w.ActualCommitmentType,
 		OfferID:                 w.OfferID,
 		LeaseMenuItemID:         w.LeaseMenuItemID,
+	}
+	if err := requireNonEmptyIfSet(w.OfferID, "offer_id"); err != nil {
+		return t, err
+	}
+	if err := requireNonEmptyIfSet(w.LeaseMenuItemID, "lease_menu_item_id"); err != nil {
+		return t, err
 	}
 	var err error
 	if t.RequestedTerm, err = nullableTerm(w.RequestedTerm); err != nil {
@@ -232,12 +239,25 @@ func DecodeCatalogOfferComparison(r io.Reader, orgID string, fetchedAt time.Time
 	return out, nil
 }
 
+func requireNonEmptyIfSet(s *string, field string) error {
+	if s != nil && CleanString(*s) == "" {
+		return fmt.Errorf("%s: must not be empty when non-null", field)
+	}
+	return nil
+}
+
 func decodeCatalogComparisonSlices(wire *wireCatalogComparisonResponse, out *CatalogOfferComparisonResponse) error {
+	seen := make(map[string]bool, len(*wire.Data))
 	for i := range *wire.Data {
 		row, err := (*wire.Data)[i].toSKURow()
 		if err != nil {
 			return fmt.Errorf("data[%d]: %w", i, err)
 		}
+		id := strings.ToLower(row.SKUID)
+		if seen[id] {
+			return errors.New("duplicate catalog SKU id in data")
+		}
+		seen[id] = true
 		out.Data = append(out.Data, row)
 	}
 	for i := range wire.Hypotheticals {

@@ -71,6 +71,9 @@ type CatalogOnDemandDeltaDTO struct {
 // vs native, renders decimal strings verbatim without adding premium again, and
 // sanitizes every vendor string. Returns ErrUnrepresentable on non-finite decimals.
 func BuildCatalogRecommendationDTO(sku CatalogSKU, row *CatalogOfferComparisonSKU, resp *CatalogOfferComparisonResponse) (*CatalogRecommendationDTO, error) {
+	if row == nil || resp == nil {
+		return nil, errMissing
+	}
 	m := &mapper{}
 	dto := &CatalogRecommendationDTO{
 		SKUID:                 CleanString(sku.ID),

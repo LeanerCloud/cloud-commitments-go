@@ -131,13 +131,38 @@ func TestClient_CatalogSKUs_PaginationAndBounds(t *testing.T) {
 	require.Len(t, skus, 2)
 	assert.Equal(t, "m5.xlarge", skus[1].InstanceType)
 
-	// Duplicate across pages and >8 MiB body must fail loud.
-	cDup := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("X-Pagination", `{"total":2,"total_pages":2,"page":1,"first_page":1,"last_page":2}`)
+	// Duplicate across pages, maxPages bound, and cross-page >8 MiB body must fail loud.
+	cDup := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("page") {
+		case "1":
+			w.Header().Set("X-Pagination", `{"total":2,"total_pages":2,"page":1,"first_page":1,"last_page":2}`)
+		case "2":
+			w.Header().Set("X-Pagination", `{"total":2,"total_pages":2,"page":2,"first_page":1,"last_page":2}`)
+		}
 		_, _ = w.Write([]byte("[" + sku1 + "]"))
 	}))
 	_, err = cDup.CatalogSKUs(context.Background(), CatalogSKUFilter{PageSize: 1})
-	require.Error(t, err)
+	require.ErrorContains(t, err, "duplicate catalog SKU id across pages")
+
+	cMaxPages := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Pagination", `{"total":3,"total_pages":3,"page":1,"first_page":1,"last_page":3}`)
+		_, _ = w.Write([]byte("[" + sku1 + "]"))
+	}))
+	_, err = cMaxPages.CatalogSKUs(context.Background(), CatalogSKUFilter{PageSize: 1, MaxPages: 2})
+	require.ErrorContains(t, err, "page bound")
+
+	halfPlus := strings.Repeat("a", maxResponseBytes/2+1024)
+	cCrossPage := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Query().Get("page")
+		id := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+		if p == "2" {
+			id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+		}
+		w.Header().Set("X-Pagination", `{"total":2,"total_pages":2,"page":`+p+`,"first_page":1,"last_page":2}`)
+		_, _ = w.Write([]byte(`[{"id":"` + id + `","provider":"aws","provider_sku_id":"` + halfPlus + `"}]`))
+	}))
+	_, err = cCrossPage.CatalogSKUs(context.Background(), CatalogSKUFilter{PageSize: 1})
+	require.ErrorIs(t, err, errResponseTooLarge)
 
 	cLarge := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-Pagination", `{"total":1,"total_pages":1,"page":1,"first_page":1,"last_page":1}`)

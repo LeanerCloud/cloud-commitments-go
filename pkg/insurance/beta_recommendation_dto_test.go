@@ -49,6 +49,13 @@ func TestBuildCatalogRecommendationDTO_ClassificationFallbackAndSanitization(t *
 	resp.Data[0].Candidates[0].Monthly.NetSavings = big.NewRat(1, 3)
 	_, err = BuildCatalogRecommendationDTO(sku, &resp.Data[0], resp)
 	require.ErrorIs(t, err, ErrUnrepresentable)
+
+	// Nil guards fail closed without panicking; control-only lease ID is never LeaseBacked.
+	_, err = BuildCatalogRecommendationDTO(sku, nil, resp)
+	require.ErrorIs(t, err, errMissing)
+	_, err = BuildCatalogRecommendationDTO(sku, &resp.Data[0], nil)
+	require.ErrorIs(t, err, errMissing)
+	assert.False(t, OfferCandidate{LeaseMenuItemID: strPtr("\n\x00")}.LeaseBacked())
 }
 
 func strPtr(s string) *string { return &s }

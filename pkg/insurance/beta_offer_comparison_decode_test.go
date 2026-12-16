@@ -97,6 +97,10 @@ func TestDecodeCatalogOfferComparison_ErrorsSkippedAndContractBreaks(t *testing.
 		`{"data":[{"sku_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","quantity":1,"candidates":[{"offer_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","commitment_type":"aws/AmazonEC2","contract_term":"one_decade"}]}]}`,
 		`{"data":[{"sku_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","quantity":1,"candidates":[{"offer_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","commitment_type":"aws/AmazonEC2","payment_option":"monthly"}]}]}`,
 		`{"data":[{"sku_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","quantity":1,"candidates":[{"offer_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","commitment_type":"aws/AmazonEC2","lease_menu_item_id":""}]}]}`,
+		`{"data":[{"sku_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","quantity":1,"candidates":[{"offer_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","commitment_type":"aws/AmazonEC2","lease_menu_item_id":"\n\u202e"}]}]}`,
+		`{"data":[{"sku_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","quantity":1,"targets":[{"actual_term_reason":"exact_match","offer_id":""}]}]}`,
+		`{"data":[{"sku_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","quantity":1,"targets":[{"actual_term_reason":"exact_match","lease_menu_item_id":"\x00"}]}]}`,
+		`{"data":[{"sku_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","quantity":1,"candidates":[]},{"sku_id":"AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA","quantity":1,"candidates":[]}]}`,
 		`{"data":[{"sku_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","quantity":1,"candidates":[{"offer_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","commitment_type":"aws/AmazonEC2","discount_rate":"0.35"}]}]}`,
 	} {
 		_, err := DecodeCatalogOfferComparison(strings.NewReader(bad), testOrg, time.Unix(0, 0))
