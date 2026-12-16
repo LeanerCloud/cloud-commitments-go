@@ -171,7 +171,7 @@ func encodeCatalogFilterTree(f CatalogSKUFilter) (string, error) {
 }
 
 func validFilterValue(s string) bool {
-	return len(s) <= maxVendorStrLen && cleanMessage(s) == s
+	return len(s) <= maxVendorStrLen && StripUnsafe(s) == s
 }
 
 type wireCatalogSKU struct {
