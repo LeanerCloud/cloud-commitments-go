@@ -2,6 +2,7 @@ package ladder
 
 import (
 	"encoding/json"
+	"math"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -48,5 +49,19 @@ func TestBuildPlanDTO_ExactDecimalsAndValidation(t *testing.T) {
 		t.Fatal("want error for nil plan")
 	} else if _, err := BuildPlanDTO(&LadderPlan{Scope: Scope{Provider: "bad", AccountID: "1"}, GeneratedAt: planNow}); err == nil {
 		t.Fatal("want error for invalid plan")
+	}
+	for _, pct := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		badPct := &LadderPlan{Scope: Scope{Provider: common.ProviderAWS, AccountID: "acct-1"}, GeneratedAt: planNow, Baseline: UsageBaseline{Percentile: pct}}
+		if _, err := BuildPlanDTO(badPct); err == nil || !strings.Contains(err.Error(), "percentile") {
+			t.Fatalf("Percentile=%g: err = %v, want percentile error", pct, err)
+		}
+	}
+	mismatch := &LadderPlan{
+		Scope: Scope{Provider: common.ProviderAWS, AccountID: "acct-1"}, GeneratedAt: planNow,
+		Actions:  []PlannedAction{{Action: ActionPurchase, Layer: LayerComputeSP, AmountUSDPerHour: big.NewRat(5, 2), Term: Term1Year, PaymentOption: PaymentNoUpfront, Rationale: "buy"}},
+		Tranches: []Tranche{{ID: "tr-1", RunID: "run-1", StepIndex: 0, Status: TrancheStatusScheduled, FireAfter: planNow.AddDate(0, 0, 30), AmountUSDPerHour: "5/2", Layer: LayerComputeSP, Term: Term1Year, PaymentOption: PaymentNoUpfront}},
+	}
+	if _, err := BuildPlanDTO(mismatch); err == nil || !strings.Contains(err.Error(), "does not match immediate tranches") {
+		t.Fatalf("mismatch err = %v, want immediate-tranche mismatch", err)
 	}
 }

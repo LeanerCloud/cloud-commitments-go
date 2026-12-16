@@ -40,11 +40,15 @@ type TrancheInput struct {
 
 // TrancheResult is the output of BuildTranches.
 //
-// Every non-zero ramp step becomes a Tranche, including the immediate
-// (AfterDays == 0) step: its FireAfter equals TrancheInput.Now. Persisting
+// Each ramp step whose cumulative amount reaches the $0.01/hr minimum
+// commitment becomes a Tranche, including the immediate (AfterDays == 0) step
+// when it meets the minimum: its FireAfter equals TrancheInput.Now. Persisting
 // the immediate step as a row is what lets in-flight netting see it; a
 // buy-now amount that lives only in a plan would be neither netted nor
-// executed. A fully-delayed ramp simply has no tranche with FireAfter == Now.
+// executed. Steps below $0.01/hr are carried forward into later steps without
+// accelerating spend, and any sub-minimum remainder after the final step is
+// recorded in Holds rather than emitted as a sub-minimum tranche. A
+// fully-delayed ramp simply has no tranche with FireAfter == Now.
 type TrancheResult struct {
 	// Tranches holds one scheduled row per executable ramp step (at or above
 	// the minimum commitment threshold), in step order within each allocation.
@@ -56,18 +60,19 @@ type TrancheResult struct {
 	Holds []PlannedAction
 }
 
-// BuildTranches turns each Allocation into one Tranche row per ramp step,
-// staggered over the ramp schedule so commitment terms expire at different
-// times instead of bunching. The AfterDays == 0 step fires at Now.
+// BuildTranches turns each Allocation into scheduled Tranche rows staggered
+// over the ramp schedule so commitment terms expire at different times instead
+// of bunching. The AfterDays == 0 step fires at Now when it meets the minimum.
 //
 // Step amounts are computed in exact big.Rat arithmetic. Every step amount is
 // clamped to the remaining unallocated gap and the last step receives the
-// exact leftover, so the total across all produced items reconstructs the gap
+// exact leftover, so the sum of all step amounts reconstructs the gap
 // exactly -- no cent lost, duplicated, or over-allocated -- for every schedule
 // that passes RampSchedule.Validate, despite the binary-float representation
-// of step fractions. Steps whose computed amount is zero (possible when the
-// clamp floors a step after earlier fractions consumed the whole gap) are
-// skipped entirely without affecting total exactness.
+// of step fractions. Zero-amount steps are skipped, sub-minimum step amounts
+// (< $0.01/hr) are carried forward into later steps without accelerating spend,
+// and any remaining sub-minimum tail after the last step is emitted in
+// TrancheResult.Holds.
 //
 // BuildTranches performs no I/O and never calls time.Now.
 func BuildTranches(in *TrancheInput) (*TrancheResult, error) {

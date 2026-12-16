@@ -122,7 +122,9 @@ type LadderPlan struct {
 }
 
 // Validate checks that the plan is self-consistent: a valid scope, a set
-// generation timestamp, and all PlannedActions valid.
+// generation timestamp, valid PlannedActions and Tranches, and (when Tranches
+// are attached) consistency between ActionPurchase entries and immediate
+// tranches (FireAfter <= GeneratedAt).
 func (p *LadderPlan) Validate() error {
 	if err := p.Scope.Validate(); err != nil {
 		return fmt.Errorf("scope: %w", err)
@@ -140,6 +142,48 @@ func (p *LadderPlan) Validate() error {
 	for i := range p.Tranches {
 		if err := p.Tranches[i].Validate(); err != nil {
 			return fmt.Errorf("tranche[%d]: %w", i, err)
+		}
+	}
+	return p.validatePurchaseTrancheSync()
+}
+
+func (p *LadderPlan) validatePurchaseTrancheSync() error {
+	if len(p.Tranches) == 0 {
+		return nil
+	}
+	actionsByKey := make(map[allocKey]*big.Rat)
+	for i := range p.Actions {
+		if a := &p.Actions[i]; a.Action == ActionPurchase {
+			addRatByKey(actionsByKey, keyOf(a.Layer, a.Family), a.AmountUSDPerHour)
+		}
+	}
+	tranchesByKey := make(map[allocKey]*big.Rat)
+	for i := range p.Tranches {
+		if tr := &p.Tranches[i]; !tr.FireAfter.After(p.GeneratedAt) {
+			amt, _ := new(big.Rat).SetString(tr.AmountUSDPerHour)
+			addRatByKey(tranchesByKey, keyOf(tr.Layer, tr.Family), amt)
+		}
+	}
+	return compareRatMaps(actionsByKey, tranchesByKey)
+}
+
+func addRatByKey(m map[allocKey]*big.Rat, k allocKey, v *big.Rat) {
+	if cur := m[k]; cur != nil {
+		cur.Add(cur, v)
+		return
+	}
+	m[k] = new(big.Rat).Set(v)
+}
+
+func compareRatMaps(actionsByKey, tranchesByKey map[allocKey]*big.Rat) error {
+	for k, aSum := range actionsByKey {
+		if tSum := tranchesByKey[k]; tSum == nil || aSum.Cmp(tSum) != 0 {
+			return fmt.Errorf("%s purchase action total %s does not match immediate tranches %v", k, aSum.RatString(), tSum)
+		}
+	}
+	for k, tSum := range tranchesByKey {
+		if actionsByKey[k] == nil {
+			return fmt.Errorf("%s has immediate tranches %s without matching purchase action", k, tSum.RatString())
 		}
 	}
 	return nil

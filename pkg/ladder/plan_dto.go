@@ -3,6 +3,7 @@ package ladder
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"math/big"
 	"slices"
 	"time"
@@ -117,6 +118,8 @@ func BuildPlanDTO(plan *LadderPlan) (*PlanSummaryDTO, error) {
 	}
 	if len(tranches) == 0 {
 		totalPlanned = immediateSum
+	} else {
+		immediateSum = sumImmediateAcc(accByKey)
 	}
 	sources := collectDataSources(plan.Actions)
 	if sources == nil {
@@ -133,6 +136,9 @@ func BuildPlanDTO(plan *LadderPlan) (*PlanSummaryDTO, error) {
 }
 
 func buildBaselineDTO(b UsageBaseline) (BaselineSummaryDTO, error) {
+	if math.IsNaN(b.Percentile) || math.IsInf(b.Percentile, 0) {
+		return BaselineSummaryDTO{}, fmt.Errorf("percentile must be finite, got %g", b.Percentile)
+	}
 	lw, err := floatDec("low_water_usd_per_hour", b.LowWaterUSDPerHour)
 	if err != nil {
 		return BaselineSummaryDTO{}, err
@@ -240,6 +246,14 @@ func buildTrancheDTOs(src []Tranche, now time.Time, accByKey map[allocKey]*layer
 		out = append(out, TrancheDTO{ID: tr.ID, RunID: tr.RunID, StepIndex: tr.StepIndex, Status: string(tr.Status), FireAfter: tr.FireAfter.UTC().Format(time.RFC3339), FiredAt: firedAt, AmountUSDPerHour: common.DecimalString(amt), Layer: string(tr.Layer), Family: tr.Family, Term: string(tr.Term), PaymentOption: string(tr.PaymentOption), CommitmentRate: ratePtr})
 	}
 	return out, total, nil
+}
+
+func sumImmediateAcc(accByKey map[allocKey]*layerAcc) *big.Rat {
+	sum := new(big.Rat)
+	for _, acc := range accByKey {
+		sum.Add(sum, acc.immediate)
+	}
+	return sum
 }
 
 func finalizeLayerSummaries(accByKey map[allocKey]*layerAcc) []LayerSummaryDTO {
