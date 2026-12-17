@@ -89,6 +89,7 @@ func TestBuildComparison_GoldenJSON(t *testing.T) {
 	require.NoError(t, err)
 	if os.Getenv("ARCHERA_WRITE_GOLDEN") != "" {
 		require.NoError(t, os.WriteFile("insurancetest/testdata/comparison.golden.json", append(got, '\n'), 0o600))
+		return
 	}
 	assert.JSONEq(t, string(insurancetest.ComparisonGolden), string(got))
 }
