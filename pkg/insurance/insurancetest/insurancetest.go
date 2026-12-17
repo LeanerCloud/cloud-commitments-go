@@ -18,6 +18,10 @@ var (
 	CatalogOfferComparisonErrors []byte
 	//go:embed testdata/comparison_wire.json
 	ComparisonWire []byte
+	//go:embed testdata/line_items_wire.json
+	LineItemsWire []byte
+	//go:embed testdata/recommendation_quote.golden.json
+	RecommendationQuoteGolden []byte
 	//go:embed testdata/plan_wire.json
 	PlanWire []byte
 	//go:embed testdata/comparison_with_plan.golden.json

@@ -2,7 +2,9 @@ package insurance
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,4 +44,29 @@ func TestBuildComparisonWithPlan_WireGolden(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, dto.IsCalculating)
 	assertParityGolden(t, "comparison_with_plan.golden.json", insurancetest.ComparisonWithPlanGolden, dto)
+}
+
+// wireQuoteClient serves the canonical wire fixtures through the real decoders.
+type wireQuoteClient struct{ t *testing.T }
+
+func (c wireQuoteClient) Comparison(context.Context, ComparisonRequest) (*Comparison, error) {
+	return DecodeComparison(bytes.NewReader(insurancetest.ComparisonWire), parityOrgID, parityPlanID, parityFetchedAt)
+}
+
+func (c wireQuoteClient) Plan(context.Context, string) (*Plan, error) {
+	return DecodePlan(bytes.NewReader(insurancetest.PlanWire))
+}
+
+func (c wireQuoteClient) LineItems(context.Context, string) ([]LineItem, error) {
+	return DecodeLineItems(bytes.NewReader(insurancetest.LineItemsWire), parityPlanID)
+}
+
+func TestQuoteRecommendation_WireGolden(t *testing.T) {
+	rec := &RecommendationIdentity{Provider: "aws", Service: "savings-plans-ec2instance", PlanType: "EC2Instance",
+		SourceAccountID: "Source-account-a", OfferingID: "offering-a", Region: "us-east-1", InstanceFamily: "m5",
+		Payment: "no_upfront", NativeDurationSeconds: 31536000, HourlyCommitment: big.NewRat(5, 4)}
+	got, err := QuoteRecommendation(context.Background(), wireQuoteClient{t}, parityPlanID, "9aadf00d-ffff-4aba-8ada-abcdefabcdef", rec)
+	require.NoError(t, err)
+	require.Equal(t, QuoteStatusQuote, got.Status)
+	assertParityGolden(t, "recommendation_quote.golden.json", insurancetest.RecommendationQuoteGolden, got.Comparison)
 }
