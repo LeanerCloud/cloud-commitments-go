@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/LeanerCloud/cloud-commitments-go/pkg/common"
+	"github.com/LeanerCloud/cloud-commitments-go/pkg/insurance/insurancetest"
 )
 
 func goldenComparisonFixture(t *testing.T) *Comparison {
@@ -87,11 +88,9 @@ func TestBuildComparison_GoldenJSON(t *testing.T) {
 	got, err := json.MarshalIndent(dto, "", "  ")
 	require.NoError(t, err)
 	if os.Getenv("ARCHERA_WRITE_GOLDEN") != "" {
-		require.NoError(t, os.WriteFile("testdata/comparison.golden.json", append(got, '\n'), 0o600))
+		require.NoError(t, os.WriteFile("insurancetest/testdata/comparison.golden.json", append(got, '\n'), 0o600))
 	}
-	want, err := os.ReadFile("testdata/comparison.golden.json")
-	require.NoError(t, err)
-	assert.JSONEq(t, string(want), string(got))
+	assert.JSONEq(t, string(insurancetest.ComparisonGolden), string(got))
 }
 
 func TestBuildComparison_NotesNameNoCurrency(t *testing.T) {
