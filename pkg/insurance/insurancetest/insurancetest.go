@@ -16,4 +16,10 @@ var (
 	CatalogOfferComparisonFallback []byte
 	//go:embed testdata/catalog_offer_comparison_errors.json
 	CatalogOfferComparisonErrors []byte
+	//go:embed testdata/comparison_wire.json
+	ComparisonWire []byte
+	//go:embed testdata/plan_wire.json
+	PlanWire []byte
+	//go:embed testdata/comparison_with_plan.golden.json
+	ComparisonWithPlanGolden []byte
 )
