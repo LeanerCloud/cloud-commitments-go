@@ -1,0 +1,83 @@
+{
+  "currency": null,
+  "ondemand_baseline_monthly_cost": "140.16",
+  "sku_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "provider_sku_id": "ec2:us-east-1:m5.large:Linux/UNIX:default",
+  "fetched_at": "2026-01-02T03:04:05Z",
+  "currency_note": "currency not provided by Archera",
+  "non_gating_disclosure": "This is entirely optional. CUDly's purchase and management features work fully without Archera.",
+  "sponsorship_disclosure": "For full disclosure, Archera sponsors CUDly's Open Source development from a fraction of their insurance premiums.",
+  "guaranteed_candidates": [
+    {
+      "monthly": {
+        "monthly_730h_commitment_cost_total": "91.104",
+        "monthly_730h_cloud_provider_cost": "85",
+        "monthly_730h_archera_premium": "6.104",
+        "monthly_730h_gross_savings": "55.16",
+        "monthly_730h_net_savings": "49.056",
+        "monthly_730h_covered_on_demand_cost": "140.16"
+      },
+      "selected_amount": "2",
+      "discount_rate": "0.35",
+      "breakeven_days": "14",
+      "upfront_one_time_cost": "0",
+      "contract_term": "one_year_gris",
+      "payment_option": "no_upfront",
+      "lease_menu_item_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "guaranteed_display_name": "Guaranteed 1Y RI",
+      "region": "us-east-1",
+      "offer_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "provider": "aws",
+      "commitment_type": "aws/AmazonEC2",
+      "lease_attached": true
+    }
+  ],
+  "native_candidates": [
+    {
+      "monthly": {
+        "monthly_730h_commitment_cost_total": "85.4976",
+        "monthly_730h_cloud_provider_cost": "85.4976",
+        "monthly_730h_archera_premium": "0",
+        "monthly_730h_gross_savings": "54.6624",
+        "monthly_730h_net_savings": "54.6624",
+        "monthly_730h_covered_on_demand_cost": "140.16"
+      },
+      "selected_amount": "2",
+      "discount_rate": "0.39",
+      "breakeven_days": null,
+      "upfront_one_time_cost": "0",
+      "contract_term": "one_year",
+      "payment_option": "no_upfront",
+      "lease_menu_item_id": null,
+      "guaranteed_display_name": null,
+      "region": "us-east-1",
+      "offer_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "provider": "aws",
+      "commitment_type": "aws/AmazonEC2",
+      "lease_attached": false
+    }
+  ],
+  "targets": [
+    {
+      "requested_term": "one_year_gris",
+      "requested_payment_option": "no_upfront",
+      "requested_commitment_type": "aws/AmazonEC2",
+      "actual_term": "one_year_gris",
+      "actual_payment_option": "no_upfront",
+      "actual_commitment_type": "aws/AmazonEC2",
+      "offer_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "lease_menu_item_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "delta_vs_ondemand": {
+        "monthly_net_savings": "49.056",
+        "monthly_commitment_cost": "-49.056",
+        "upfront_cost": "0",
+        "discount_rate": "0.35",
+        "breakeven_days": "14"
+      },
+      "actual_term_reason": "exact_match"
+    }
+  ],
+  "quantity": 2,
+  "premium_included": true,
+  "has_guaranteed": true
+}

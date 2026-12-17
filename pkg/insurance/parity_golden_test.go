@@ -70,3 +70,21 @@ func TestQuoteRecommendation_WireGolden(t *testing.T) {
 	require.Equal(t, QuoteStatusQuote, got.Status)
 	assertParityGolden(t, "recommendation_quote.golden.json", insurancetest.RecommendationQuoteGolden, got.Comparison)
 }
+
+// wireCatalogClient serves the canonical catalog fixtures through the real decoders.
+type wireCatalogClient struct{}
+
+func (wireCatalogClient) CatalogSKUs(context.Context, CatalogSKUFilter) ([]CatalogSKU, error) {
+	return DecodeCatalogSKUs(bytes.NewReader(insurancetest.CatalogSKUsEC2))
+}
+
+func (wireCatalogClient) OfferComparison(context.Context, CatalogOfferComparisonRequest) (*CatalogOfferComparisonResponse, error) {
+	return DecodeCatalogOfferComparison(bytes.NewReader(insurancetest.CatalogOfferComparisonEC2), parityOrgID, parityFetchedAt)
+}
+
+func TestQuoteCatalogRecommendation_WireGolden(t *testing.T) {
+	got, err := QuoteCatalogRecommendation(context.Background(), wireCatalogClient{}, testEC2RIRecommendation())
+	require.NoError(t, err)
+	require.Equal(t, QuoteStatusQuote, got.Status)
+	assertParityGolden(t, "catalog_quote.golden.json", insurancetest.CatalogQuoteGolden, got.Quote)
+}

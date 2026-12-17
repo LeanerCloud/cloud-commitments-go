@@ -22,6 +22,8 @@ var (
 	LineItemsWire []byte
 	//go:embed testdata/recommendation_quote.golden.json
 	RecommendationQuoteGolden []byte
+	//go:embed testdata/catalog_quote.golden.json
+	CatalogQuoteGolden []byte
 	//go:embed testdata/plan_wire.json
 	PlanWire []byte
 	//go:embed testdata/comparison_with_plan.golden.json
