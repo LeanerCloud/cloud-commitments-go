@@ -36,8 +36,24 @@ func splitRats(in *PlanInput) []string {
 	return out
 }
 
+// utcTimes rewrites every time to UTC: time.Parse returns time.Local for an
+// offset that matches the machine, which reflect.DeepEqual would reject.
+func utcTimes(in *PlanInput) {
+	in.Now = in.Now.UTC()
+	for i := range in.Tranches.Tranches {
+		tr := &in.Tranches.Tranches[i]
+		tr.FireAfter = tr.FireAfter.UTC()
+		if tr.FiredAt != nil {
+			f := tr.FiredAt.UTC()
+			tr.FiredAt = &f
+		}
+	}
+}
+
 func assertPlanInputEqual(t *testing.T, got, want *PlanInput) {
 	t.Helper()
+	utcTimes(got)
+	utcTimes(want)
 	gotRats, wantRats := splitRats(got), splitRats(want)
 	if !reflect.DeepEqual(gotRats, wantRats) {
 		t.Errorf("rationals = %v, want %v", gotRats, wantRats)
@@ -69,7 +85,7 @@ func TestToPlanInput_FullyPopulated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ToPlanInput: %v", err)
 	}
-	fireAfter := time.Date(2026, 11, 12, 10, 0, 0, 0, time.FixedZone("", 2*3600))
+	fireAfter := time.Date(2026, 11, 12, 8, 0, 0, 0, time.UTC)
 	firedAt := time.Date(2026, 11, 12, 10, 5, 0, 0, time.UTC)
 	want := &PlanInput{
 		Target: big.NewRat(501, 2),
@@ -96,7 +112,4 @@ func TestToPlanInput_FullyPopulated(t *testing.T) {
 		},
 	}
 	assertPlanInputEqual(t, got, want)
-	if !got.Tranches.Tranches[0].FireAfter.Equal(fireAfter) || !got.Tranches.Tranches[0].FiredAt.Equal(firedAt) {
-		t.Errorf("tranche times = %v / %v", got.Tranches.Tranches[0].FireAfter, got.Tranches.Tranches[0].FiredAt)
-	}
 }

@@ -285,7 +285,6 @@ func parseRFC3339(path, s string) (time.Time, error) {
 	return t, nil
 }
 
-// ratBound is a named range check for a parsed rational.
 type ratBound struct {
 	ok   func(*big.Rat) bool
 	want string
@@ -298,7 +297,6 @@ var (
 	ratRate     = ratBound{func(r *big.Rat) bool { return r.Sign() > 0 && r.Cmp(big.NewRat(1, 1)) <= 0 }, "in (0, 1]"}
 )
 
-// parseBoundedRat parses an optional string (nil gives nil) and applies bound.
 func parseBoundedRat(path string, s *string, bound ratBound) (*big.Rat, error) {
 	if s == nil {
 		return nil, nil
@@ -313,7 +311,6 @@ func parseBoundedRat(path string, s *string, bound ratBound) (*big.Rat, error) {
 	return r, nil
 }
 
-// parseNonNegFloat parses an optional decimal into a finite float64 >= 0.
 func parseNonNegFloat(path string, s *string) (*float64, error) {
 	if s == nil {
 		return nil, nil
