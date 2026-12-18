@@ -4,12 +4,11 @@ import (
 	"encoding/json"
 	"math"
 	"math/big"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/LeanerCloud/cloud-commitments-go/pkg/common"
+	"github.com/LeanerCloud/cloud-commitments-go/pkg/ladder/laddertest"
 )
 
 func TestBuildPlanDTO_Golden(t *testing.T) {
@@ -23,9 +22,9 @@ func TestBuildPlanDTO_Golden(t *testing.T) {
 		t.Fatalf("BuildPlanDTO: %v", err)
 	}
 	got, _ := json.Marshal(dto)
-	want, err := os.ReadFile(filepath.Join("testdata", "plan_summary_dto.golden.json"))
-	if err != nil || strings.TrimSpace(string(got)) != strings.TrimSpace(string(want)) {
-		t.Fatalf("golden mismatch (err=%v):\ngot:  %s\nwant: %s", err, got, want)
+	want := laddertest.PlanSummaryDTOGolden
+	if strings.TrimSpace(string(got)) != strings.TrimSpace(string(want)) {
+		t.Fatalf("golden mismatch:\ngot:  %s\nwant: %s", got, want)
 	}
 }
 
