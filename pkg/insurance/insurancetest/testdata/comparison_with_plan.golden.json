@@ -1,0 +1,96 @@
+{
+  "current": {
+    "monthly_730h_commitment_cost_total": null,
+    "monthly_730h_cloud_provider_cost": null,
+    "monthly_730h_archera_premium": null,
+    "monthly_730h_gross_savings": null,
+    "monthly_730h_net_savings": null,
+    "monthly_730h_covered_on_demand_cost": null,
+    "upfront_one_time_cost": "0"
+  },
+  "currency": null,
+  "is_calculating": true,
+  "basis_note": "Monthly figures are 730-hour monthly rates; the Archera premium is already included in commitment cost totals; upfront figures are one-time amounts and are never summed with monthly rates.",
+  "fetched_at": "2026-01-02T03:04:05Z",
+  "currency_note": "currency not provided by Archera",
+  "title": "Archera commitment plan comparison (read-only)",
+  "delta_basis_note": "Hypothetical deltas compare against the current plan, not against on-demand.",
+  "plan_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  "non_gating_disclosure": "This is entirely optional. CUDly's purchase and management features work fully without Archera.",
+  "sponsorship_disclosure": "For full disclosure, Archera sponsors CUDly's Open Source development from a fraction of their insurance premiums.",
+  "hypotheticals": [],
+  "rows": [
+    {
+      "line_item_id": "caadf00d-ffff-4aba-8ada-abcdefabcdef",
+      "current": {
+        "monthly": {
+          "monthly_730h_commitment_cost_total": "301",
+          "monthly_730h_cloud_provider_cost": "302",
+          "monthly_730h_archera_premium": "303",
+          "monthly_730h_gross_savings": "304",
+          "monthly_730h_net_savings": "305",
+          "monthly_730h_covered_on_demand_cost": "306"
+        },
+        "delta_vs_current": {
+          "monthly_730h_net_savings": "308",
+          "upfront_one_time_cost": "309",
+          "discount_rate": "0.32",
+          "breakeven_days": null
+        },
+        "lease_menu_item_id": null,
+        "region": "us-east-1",
+        "contract_term": "one_year_gris",
+        "payment_option": "no_upfront",
+        "upfront_one_time_cost": "307",
+        "breakeven_days": null,
+        "discount_rate": "0.31",
+        "archera_product_support": {
+          "status": "unknown",
+          "underwriting_allowance": "unknown",
+          "customer_eligibility": "unknown"
+        },
+        "commitment_type": "savings_plan",
+        "offer_id": "daadf00d-ffff-4aba-8ada-abcdefabcdef",
+        "provider": "aws",
+        "lease_attached": false,
+        "is_current": true
+      },
+      "candidates": [
+        {
+          "monthly": {
+            "monthly_730h_commitment_cost_total": "401",
+            "monthly_730h_cloud_provider_cost": "402",
+            "monthly_730h_archera_premium": "403",
+            "monthly_730h_gross_savings": "404",
+            "monthly_730h_net_savings": "405",
+            "monthly_730h_covered_on_demand_cost": "406"
+          },
+          "delta_vs_current": {
+            "monthly_730h_net_savings": "408",
+            "upfront_one_time_cost": "409",
+            "discount_rate": "0.32",
+            "breakeven_days": null
+          },
+          "lease_menu_item_id": null,
+          "region": "us-east-1",
+          "contract_term": "one_year_gris",
+          "payment_option": "all_upfront",
+          "upfront_one_time_cost": "407",
+          "breakeven_days": null,
+          "discount_rate": "0.31",
+          "archera_product_support": {
+            "status": "unknown",
+            "underwriting_allowance": "unknown",
+            "customer_eligibility": "unknown"
+          },
+          "commitment_type": "savings_plan",
+          "offer_id": "faadf00d-ffff-4aba-8ada-abcdefabcdef",
+          "provider": "aws",
+          "lease_attached": false,
+          "is_current": false
+        }
+      ]
+    }
+  ],
+  "premium_included": true
+}

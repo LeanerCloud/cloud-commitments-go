@@ -11,7 +11,7 @@ import (
 
 // minAllocatableGapNum and minAllocatableGapDen define the smallest gap that
 // triggers a new allocation as the exact rational 1/100 ($0.01/hr
-// on-demand-equivalent). Gaps at or below this value result in a Hold with a
+// on-demand-equivalent). Gaps below this value result in a Hold with a
 // rationale explaining that the target is already met. Expressed as an exact
 // numerator/denominator pair (not a float64 literal) so the threshold used in
 // comparisons is exactly one cent with no binary-float representation error.
@@ -149,7 +149,7 @@ func (r *AllocateResult) IsNoOp() bool {
 //     buffer maintenance from step 2.
 //  4. Compute net existing per layer; derive gap (existing is not subtracted
 //     from a residual baseline, which already excludes it; see BaselineBasis).
-//  5. Gap <= minimum threshold -> Hold with numbers in rationale, plus any
+//  5. Gap < minimum threshold -> Hold with numbers in rationale, plus any
 //     buffer maintenance from step 2.
 //     A residual baseline with a partial target and existing commitment is
 //     held (the gap needs the covered usage the residual excludes).
@@ -217,7 +217,7 @@ func allocate(in *AllocationInput, nets map[LayerType]*big.Rat, existingTotal *b
 	gapExisting, gapNets := existingForBasis(in.Baseline.Basis, nets, existingTotal)
 	preInflightGap := minRat(new(big.Rat).Sub(target, gapExisting), new(big.Rat).Sub(lowWater, gapExisting))
 	gap := new(big.Rat).Sub(preInflightGap, inFlight)
-	if gap.Cmp(minAllocatableGap()) <= 0 {
+	if gap.Cmp(minAllocatableGap()) < 0 {
 		return withMaintenance(gapBelowMinHold(gap, lowWater, target, existingTotal, inFlight, in), reshapes, maintHolds), nil
 	}
 	if hold := residualPartialTargetHold(in, lowWater, gap); hold != nil {
@@ -528,7 +528,7 @@ func baselineUnavailableHold(in *AllocationInput) *AllocateResult {
 func gapBelowMinHold(gap, lowWater, target, existingTotal, inFlight *big.Rat, in *AllocationInput) *AllocateResult {
 	flexLayer, _ := findLayerForRole(in.Layers, RoleFlex)
 	rationale := fmt.Sprintf(
-		"target already met: low_water=%s, target=%.2f%%, existing=%s, in_flight=%s, target_od=%s, gap=%s <= min_allocatable=%s%s",
+		"target already met: low_water=%s, target=%.2f%%, existing=%s, in_flight=%s, target_od=%s, gap=%s < min_allocatable=%s%s",
 		fmtRatUSD(lowWater), in.Config.TargetCoveragePct, fmtRatUSD(existingTotal), fmtRatUSD(inFlight),
 		fmtRatUSD(target), fmtRatUSD(gap), fmtRatUSD(minAllocatableGap()), basisNote(in.Baseline.Basis),
 	)
@@ -555,11 +555,11 @@ func buildResult(in *AllocationInput, lowWater, target, existingTotal, gap *big.
 	}
 	allocs, reshapeHolds := holdReshapedBufferAllocations(allocs, reshapes, in.Layers, in.DataSources)
 	allocs, rateHolds := convertAllocations(allocs, rates, in.DataSources)
-	allocs, err = applyCapGuardrail(allocs, in.Config.MaxHourlyCommitPerRun)
+	allocs, capApplied, err := applyCapGuardrail(allocs, in.Config.MaxHourlyCommitPerRun)
 	if err != nil {
 		return nil, err
 	}
-	allocs, skipHolds := dropSubMinimumAllocations(allocs, in.DataSources)
+	allocs, skipHolds := dropSubMinimumAllocations(allocs, in.DataSources, capApplied)
 	allocs, reshapes, truncHolds := truncateToMaxActions(allocs, reshapes, in.Config.MaxActionsPerRun, in.LayerStates, in.DataSources)
 	holds := make([]PlannedAction, 0, len(maintHolds)+len(reshapeHolds)+len(rateHolds)+len(skipHolds)+len(truncHolds))
 	holds = append(holds, maintHolds...)
@@ -614,19 +614,19 @@ func holdReshapedBufferAllocations(allocs []Allocation, reshapes []PlannedAction
 // dropSubMinimumAllocations removes allocations whose amount fell below the
 // minimum allocatable threshold after splitting and cap scaling, emitting an
 // informational Hold for each so the skipped amount is never silently lost.
+// When capApplied is non-nil, the hold explicitly names max_hourly_commit_per_run.
 // Amounts exactly at the threshold are kept.
-func dropSubMinimumAllocations(allocs []Allocation, dataSources []string) ([]Allocation, []PlannedAction) {
+func dropSubMinimumAllocations(allocs []Allocation, dataSources []string, capApplied *big.Rat) ([]Allocation, []PlannedAction) {
 	minGap := minAllocatableGap()
 	var kept []Allocation
 	var holds []PlannedAction
 	for _, a := range allocs {
 		if a.GapUSDPerHour.Cmp(minGap) < 0 {
 			holds = append(holds, PlannedAction{
-				Action: ActionHold,
-				Layer:  a.Layer,
-				Family: a.Family,
-				Rationale: fmt.Sprintf("allocation of %s on %s is below minimum allocatable amount; skipped (minimum %s)",
-					fmtRatUSD(a.GapUSDPerHour), keyOf(a.Layer, a.Family), fmtRatUSD(minGap)),
+				Action:      ActionHold,
+				Layer:       a.Layer,
+				Family:      a.Family,
+				Rationale:   subMinimumHoldRationale(a, minGap, capApplied),
 				DataSources: dataSources,
 			})
 			continue
@@ -634,6 +634,19 @@ func dropSubMinimumAllocations(allocs []Allocation, dataSources []string) ([]All
 		kept = append(kept, a)
 	}
 	return kept, holds
+}
+
+func subMinimumHoldRationale(a Allocation, minGap, capApplied *big.Rat) string {
+	if capApplied != nil {
+		return fmt.Sprintf(
+			"allocation of %s on %s is below minimum allocatable amount; skipped (minimum %s; capped by max_hourly_commit_per_run=%s)",
+			fmtRatUSD(a.GapUSDPerHour), keyOf(a.Layer, a.Family), fmtRatUSD(minGap), fmtRatUSD(capApplied),
+		)
+	}
+	return fmt.Sprintf(
+		"allocation of %s on %s is below minimum allocatable amount; skipped (minimum %s)",
+		fmtRatUSD(a.GapUSDPerHour), keyOf(a.Layer, a.Family), fmtRatUSD(minGap),
+	)
 }
 
 // truncateToMaxActions deterministically reduces allocs and reshapes to at
@@ -932,22 +945,23 @@ func mkAllocation(ctx *allocationContext, layer LayerType, layerGap *big.Rat, ro
 }
 
 // applyCapGuardrail scales all allocations proportionally when the total
-// commitment exceeds Config.MaxHourlyCommitPerRun (commitment USD/hr). Returns the original slice unchanged
-// when no cap is configured or the total is within the cap.
-func applyCapGuardrail(allocs []Allocation, maxPerRun *float64) ([]Allocation, error) {
+// commitment exceeds Config.MaxHourlyCommitPerRun (commitment USD/hr). Returns
+// the original slice and a nil cap when no cap is configured or the total is
+// within the cap, or the scaled slice and the applied cap rational otherwise.
+func applyCapGuardrail(allocs []Allocation, maxPerRun *float64) ([]Allocation, *big.Rat, error) {
 	if maxPerRun == nil || len(allocs) == 0 {
-		return allocs, nil
+		return allocs, nil, nil
 	}
 	capRat, err := ratFromFloat("max_hourly_commit_per_run", *maxPerRun)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	total := new(big.Rat)
 	for _, a := range allocs {
 		total.Add(total, a.GapUSDPerHour)
 	}
 	if total.Sign() <= 0 || capRat.Cmp(total) >= 0 {
-		return allocs, nil
+		return allocs, nil, nil
 	}
 	scale := new(big.Rat).Quo(capRat, total)
 	scalePct, _ := new(big.Rat).Mul(new(big.Rat).Set(scale), new(big.Rat).SetInt64(100)).Float64()
@@ -965,7 +979,7 @@ func applyCapGuardrail(allocs []Allocation, maxPerRun *float64) ([]Allocation, e
 			DataSources: a.DataSources,
 		}
 	}
-	return scaled, nil
+	return scaled, capRat, nil
 }
 
 // detectReshapes examines every RoleBuffer layer that has existing
