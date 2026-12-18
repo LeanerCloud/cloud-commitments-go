@@ -32,8 +32,8 @@ type PlanSummaryDTO struct {
 
 // ScopeDTO identifies the provider and account of a plan.
 type ScopeDTO struct {
-	Provider  string `json:"provider"`
-	AccountID string `json:"account_id"`
+	Provider  string `json:"provider" jsonschema:"cloud provider: aws, azure, or gcp"`
+	AccountID string `json:"account_id" jsonschema:"target cloud account or subscription identifier"`
 }
 
 // BaselineSummaryDTO captures baseline inputs as decimal strings.
@@ -48,30 +48,30 @@ type BaselineSummaryDTO struct {
 
 // PlannedActionDTO is the JSON form of a PlannedAction.
 type PlannedActionDTO struct {
-	AmountUSDPerHour *string  `json:"amount_usd_per_hour,omitempty"`
-	Action           string   `json:"action"`
-	Layer            string   `json:"layer"`
-	Family           string   `json:"family,omitempty"`
-	Term             string   `json:"term,omitempty"`
-	PaymentOption    string   `json:"payment_option,omitempty"`
-	Rationale        string   `json:"rationale"`
-	DataSources      []string `json:"data_sources,omitempty"`
+	AmountUSDPerHour *string  `json:"amount_usd_per_hour,omitempty" jsonschema:"hourly commitment delta for purchase actions; omit for hold/reshape"`
+	Action           string   `json:"action" jsonschema:"purchase, reshape, or hold"`
+	Layer            string   `json:"layer" jsonschema:"commitment layer"`
+	Family           string   `json:"family,omitempty" jsonschema:"instance family for ec2-instance-sp"`
+	Term             string   `json:"term,omitempty" jsonschema:"1yr or 3yr for purchase actions"`
+	PaymentOption    string   `json:"payment_option,omitempty" jsonschema:"all-upfront, partial-upfront, or no-upfront for purchase actions"`
+	Rationale        string   `json:"rationale" jsonschema:"non-empty audit rationale"`
+	DataSources      []string `json:"data_sources,omitempty" jsonschema:"data sources backing this action"`
 }
 
 // TrancheDTO is the JSON form of a scheduled Tranche.
 type TrancheDTO struct {
-	FiredAt          *string `json:"fired_at,omitempty"`
-	CommitmentRate   *string `json:"commitment_rate,omitempty"`
-	ID               string  `json:"id"`
-	RunID            string  `json:"run_id"`
-	Status           string  `json:"status"`
-	FireAfter        string  `json:"fire_after"`
-	AmountUSDPerHour string  `json:"amount_usd_per_hour"`
-	Layer            string  `json:"layer"`
-	Family           string  `json:"family,omitempty"`
-	Term             string  `json:"term"`
-	PaymentOption    string  `json:"payment_option"`
-	StepIndex        int     `json:"step_index"`
+	FiredAt          *string `json:"fired_at,omitempty" jsonschema:"optional RFC3339 timestamp when fired"`
+	CommitmentRate   *string `json:"commitment_rate,omitempty" jsonschema:"optional commitment rate decimal or rational string"`
+	ID               string  `json:"id" jsonschema:"unique tranche identifier"`
+	RunID            string  `json:"run_id" jsonschema:"ladder run identifier"`
+	Status           string  `json:"status" jsonschema:"scheduled, fired, completed, canceled, or failed"`
+	FireAfter        string  `json:"fire_after" jsonschema:"RFC3339 timestamp when tranche becomes eligible to fire"`
+	AmountUSDPerHour string  `json:"amount_usd_per_hour" jsonschema:"commitment USD/hr as exact decimal or rational string"`
+	Layer            string  `json:"layer" jsonschema:"commitment layer"`
+	Family           string  `json:"family,omitempty" jsonschema:"instance family for ec2-instance-sp"`
+	Term             string  `json:"term" jsonschema:"1yr or 3yr"`
+	PaymentOption    string  `json:"payment_option" jsonschema:"all-upfront, partial-upfront, or no-upfront"`
+	StepIndex        int     `json:"step_index" jsonschema:"zero-based ramp step index"`
 }
 
 // LayerSummaryDTO aggregates immediate purchases, scheduled tranches, reshapes, and holds.
