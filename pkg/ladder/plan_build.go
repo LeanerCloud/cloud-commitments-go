@@ -43,8 +43,9 @@ type PlanInput struct {
 // delayed-ramp holds, so Explain output is deterministic.
 //
 // ExistingUSDPerHour is Result.NetExistingUSDPerHour (net of expiring).
-// GapUSDPerHour is Target minus Existing, signed (negative means over target);
-// it is a display figure, not Allocate's purchase sizing rule.
+// GapUSDPerHour is Target minus Existing on a total baseline, or Target on a
+// residual baseline (which already excludes existing coverage); it is a display
+// figure, not Allocate's purchase sizing rule.
 func BuildPlan(in *PlanInput) (*LadderPlan, error) {
 	if err := validatePlanInput(in); err != nil {
 		return nil, err
@@ -61,28 +62,40 @@ func BuildPlan(in *PlanInput) (*LadderPlan, error) {
 	actions := slices.Clone(purchases)
 	actions = append(actions, in.Result.Reshapes...)
 	actions = append(actions, in.Result.Holds...)
-	for _, a := range in.Result.Allocations {
-		k := keyOf(a.Layer, a.Family)
-		if !hasPurchase(purchases, k) {
-			actions = append(actions, delayedHold(a, firstFire[k]))
-		}
-	}
+	actions = append(actions, in.Tranches.Holds...)
+	actions = appendDelayedHolds(actions, in.Result.Allocations, purchases, in.Tranches.Holds, firstFire)
 
 	plan := &LadderPlan{
 		Scope:              in.Scope,
 		GeneratedAt:        in.Now,
 		ExistingUSDPerHour: new(big.Rat).Set(in.Result.NetExistingUSDPerHour),
 		Actions:            actions,
+		Tranches:           slices.Clone(in.Tranches.Tranches),
 		Baseline:           in.Baseline,
 	}
 	if in.Target != nil {
 		plan.TargetUSDPerHour = new(big.Rat).Set(in.Target)
-		plan.GapUSDPerHour = new(big.Rat).Sub(in.Target, plan.ExistingUSDPerHour)
+		gapExisting, _ := existingForBasis(in.Baseline.Basis, nil, plan.ExistingUSDPerHour)
+		plan.GapUSDPerHour = new(big.Rat).Sub(in.Target, gapExisting)
 	}
 	if err := plan.Validate(); err != nil {
 		return nil, fmt.Errorf("built plan is invalid: %w", err)
 	}
 	return plan, nil
+}
+
+func appendDelayedHolds(actions []PlannedAction, allocs []Allocation, purchases, trancheHolds []PlannedAction, firstFire map[allocKey]time.Time) []PlannedAction {
+	for _, a := range allocs {
+		k := keyOf(a.Layer, a.Family)
+		if hasPurchase(purchases, k) {
+			continue
+		}
+		if firstFire[k].IsZero() && hasActionForKey(trancheHolds, k) {
+			continue
+		}
+		actions = append(actions, delayedHold(a, firstFire[k]))
+	}
+	return actions
 }
 
 func validatePlanInput(in *PlanInput) error {
@@ -97,6 +110,9 @@ func validatePlanInput(in *PlanInput) error {
 		return fmt.Errorf("allocate result has no net existing commitment (Allocate always sets it)")
 	case in.Tranches == nil:
 		return fmt.Errorf("tranche result must not be nil")
+	}
+	if err := in.Baseline.Basis.Validate(); err != nil {
+		return fmt.Errorf("baseline: %w", err)
 	}
 	return nil
 }
@@ -174,7 +190,11 @@ func classifyTranches(now time.Time, tranches []Tranche, allocs map[allocKey]All
 }
 
 func hasPurchase(purchases []PlannedAction, k allocKey) bool {
-	return slices.ContainsFunc(purchases, func(p PlannedAction) bool { return keyOf(p.Layer, p.Family) == k })
+	return hasActionForKey(purchases, k)
+}
+
+func hasActionForKey(actions []PlannedAction, k allocKey) bool {
+	return slices.ContainsFunc(actions, func(a PlannedAction) bool { return keyOf(a.Layer, a.Family) == k })
 }
 
 func delayedHold(a Allocation, first time.Time) PlannedAction {

@@ -1,0 +1,24 @@
+{
+  "scope": {"provider": "azure", "account_id": "sub-1"},
+  "now": "2026-11-12T10:00:00Z",
+  "target_usd_per_hour": "250.5",
+  "baseline": {
+    "low_water_usd_per_hour": "100", "stable_usd_per_hour": "80.25",
+    "stable_usd_per_hour_by_family": {"m5": "50.25", "c5": "30"},
+    "basis": "residual", "lookback_days": 45, "percentile": 7.5
+  },
+  "result": {
+    "net_existing_usd_per_hour": "12/5",
+    "allocations": [
+      {"layer": "ec2-instance-sp", "family": "m5", "gap_usd_per_hour": "5/2", "on_demand_equivalent_usd_per_hour": "0", "rate": "1", "rationale": "r1", "data_sources": ["ce", "cw"]}
+    ],
+    "reshapes": [{"action": "reshape", "layer": "convertible-ri", "rationale": "r2", "amount_usd_per_hour": "1.5"}]
+  },
+  "tranches": {
+    "tranches": [
+      {"id": "t1", "run_id": "run", "step_index": 2, "status": "fired", "fire_after": "2026-11-12T10:00:00+02:00", "fired_at": "2026-11-12T10:05:00Z", "amount_usd_per_hour": "010/3", "layer": "ec2-instance-sp", "family": "m5", "term": "3yr", "payment_option": "all-upfront", "commitment_rate": "0.7"},
+      {"id": "t2", "run_id": "run", "step_index": 3, "status": "cancelled", "fire_after": "2026-12-12T10:00:00Z", "amount_usd_per_hour": ".5", "layer": "compute-sp", "term": "1yr", "payment_option": "no-upfront"}
+    ],
+    "holds": [{"action": "hold", "layer": "compute-sp", "rationale": "r3"}]
+  }
+}
