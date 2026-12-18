@@ -18,7 +18,14 @@ type lineItemsPagination struct {
 }
 
 func decodePagination(header string, requested int64) (lineItemsPagination, error) {
+	return decodePaginationWithSize(header, requested, lineItemsPageSize)
+}
+
+func decodePaginationWithSize(header string, requested, pageSize int64) (lineItemsPagination, error) {
 	var p lineItemsPagination
+	if pageSize <= 0 {
+		return p, errors.New("X-Pagination: invalid page size")
+	}
 	var m map[string]json.RawMessage
 	if err := decodeOne(strings.NewReader(header), &m); err != nil {
 		return p, errors.New("X-Pagination: invalid JSON metadata")
@@ -35,21 +42,21 @@ func decodePagination(header string, requested int64) (lineItemsPagination, erro
 			}
 		}
 	}
-	if err = p.validate(requested); err != nil {
+	if err = p.validate(requested, pageSize); err != nil {
 		return p, fmt.Errorf("X-Pagination: %w", err)
 	}
 	return p, nil
 }
 
-func (p lineItemsPagination) validate(requested int64) error {
+func (p lineItemsPagination) validate(requested, pageSize int64) error {
 	if p.Total < 0 || p.TotalPages < 0 || p.Page != requested || p.FirstPage != 1 {
 		return errors.New("invalid total or page counters")
 	}
 	if p.Total == 0 {
 		return p.validateEmpty()
 	}
-	pages := p.Total / lineItemsPageSize
-	if p.Total%lineItemsPageSize != 0 {
+	pages := p.Total / pageSize
+	if p.Total%pageSize != 0 {
 		pages++
 	}
 	if p.TotalPages != pages || p.LastPage != pages || p.Page > pages {
@@ -75,14 +82,14 @@ func (p lineItemsPagination) validateProgress() error {
 	return nil
 }
 
-func (p lineItemsPagination) rowCount() int64 {
+func (p lineItemsPagination) rowCount(pageSize int64) int64 {
 	if p.Total == 0 {
 		return 0
 	}
-	if p.Page == p.TotalPages && p.Total%lineItemsPageSize != 0 {
-		return p.Total % lineItemsPageSize
+	if p.Page == p.TotalPages && p.Total%pageSize != 0 {
+		return p.Total % pageSize
 	}
-	return lineItemsPageSize
+	return pageSize
 }
 
 // LineItems returns all paginated rows or an error; partial pages never escape.
@@ -136,7 +143,7 @@ func (c *Client) lineItemsPage(ctx context.Context, planID string, page int64, r
 	if err != nil {
 		return nil, metadata, sanitizeDecodeError(err, c.redact)
 	}
-	if int64(len(items)) != metadata.rowCount() {
+	if int64(len(items)) != metadata.rowCount(lineItemsPageSize) {
 		return nil, metadata, errors.New("X-Pagination: line item count disagrees with metadata")
 	}
 	return items, metadata, nil

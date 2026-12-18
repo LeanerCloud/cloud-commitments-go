@@ -283,6 +283,7 @@ func TestBuildPlan_Rejects(t *testing.T) {
 		}, "overdue"},
 		{"non-positive amount", func(in *PlanInput) { in.Tranches.Tranches[0].AmountUSDPerHour = "0" }, "not a positive rational"},
 		{"unparseable amount", func(in *PlanInput) { in.Tranches.Tranches[0].AmountUSDPerHour = "abc" }, "not a positive rational"},
+		{"unknown baseline basis", func(in *PlanInput) { in.Baseline.Basis = "uncovered" }, "baseline basis"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -296,5 +297,56 @@ func TestBuildPlan_Rejects(t *testing.T) {
 	}
 	if _, err := BuildPlan(nil); err == nil || !strings.Contains(err.Error(), "must not be nil") {
 		t.Errorf("BuildPlan(nil) err = %v", err)
+	}
+}
+
+// TestBuildPlan_ResidualBaselineGap verifies G5-1: on a residual baseline,
+// Target already excludes existing coverage, so BuildPlan must not subtract
+// ExistingUSDPerHour a second time.
+func TestBuildPlan_ResidualBaselineGap(t *testing.T) {
+	t.Parallel()
+	in := planFixture(t, halfRamp(), planNow)
+	in.Target = big.NewRat(4, 1)
+	in.Result.NetExistingUSDPerHour = big.NewRat(6, 1)
+	in.Baseline.Basis = BaselineBasisResidual
+
+	p := mustBuildPlan(t, in)
+	if p.GapUSDPerHour == nil || p.GapUSDPerHour.Cmp(big.NewRat(4, 1)) != 0 {
+		t.Fatalf("residual GapUSDPerHour = %v, want 4/1 (existing must not be subtracted again)", p.GapUSDPerHour)
+	}
+	if p.ExistingUSDPerHour.Cmp(big.NewRat(6, 1)) != 0 {
+		t.Errorf("ExistingUSDPerHour = %s, want 6", p.ExistingUSDPerHour.RatString())
+	}
+}
+
+// TestBuildPlan_IncludesTrancheHolds verifies that holds emitted by BuildTranches
+// (for sub-minimum ramp remainders) are included in the plan actions without
+// emitting a contradictory "no tranche is scheduled" hold.
+func TestBuildPlan_IncludesTrancheHolds(t *testing.T) {
+	t.Parallel()
+	allocs := []Allocation{{
+		Layer:         LayerComputeSP,
+		GapUSDPerHour: big.NewRat(1, 200), // $0.005/hr < $0.01/hr minimum
+		Rate:          big.NewRat(1, 1),
+		Rationale:     "sub-minimum allocation",
+		DataSources:   []string{"test-source"},
+	}}
+	tr, err := BuildTranches(baseInput(baseConfig(singleStepRamp()), allocs, planNow))
+	if err != nil {
+		t.Fatalf("BuildTranches: %v", err)
+	}
+	p := mustBuildPlan(t, &PlanInput{
+		Now:      planNow,
+		Scope:    Scope{Provider: baseConfig(singleStepRamp()).Scope.Provider, AccountID: "acct-test"},
+		Target:   big.NewRat(10, 1),
+		Baseline: UsageBaseline{LookbackDays: 30, Percentile: 5},
+		Result:   &AllocateResult{NetExistingUSDPerHour: new(big.Rat), Allocations: allocs},
+		Tranches: tr,
+	})
+	if len(purchasesOf(p)) != 0 {
+		t.Fatalf("purchases = %d, want 0", len(purchasesOf(p)))
+	}
+	if len(p.Actions) != 1 || p.Actions[0].Action != ActionHold || !strings.Contains(p.Actions[0].Rationale, "minimum") {
+		t.Fatalf("actions = %+v, want one sub-minimum hold from BuildTranches", p.Actions)
 	}
 }
